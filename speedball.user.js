@@ -441,6 +441,8 @@
                         aria-controls="boxes-panel" aria-selected="true">ESP</button>
                     <button type="button" role="tab" id="colors-tab" tabindex="-1"
                         aria-controls="colors-panel" aria-selected="false">Colors</button>
+                    <button type="button" role="tab" id="chams-tab" tabindex="-1"
+                        aria-controls="chams-panel" aria-selected="false">Chams</button>
                     <button type="button" role="tab" id="counter-tab" tabindex="-1"
                         aria-controls="counter-panel" aria-selected="false">Counter</button>
                     <button type="button" role="tab" id="camera-tab" tabindex="-1"
@@ -492,7 +494,10 @@
                     <label>Player Name Color
                         <input type="color" name="playerNameColor">
                     </label>
-                    <label>Player Model Tint
+                </div>
+
+                <div role="tabpanel" id="chams-panel" aria-labelledby="chams-tab" hidden>
+                    <label>Enable Chams
                         <input type="checkbox" name="modelTint">
                     </label>
                     <label>Red Model Color

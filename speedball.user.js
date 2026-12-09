@@ -1820,7 +1820,7 @@ ${output}`);
         for (const record of entry.players) {
             const player = record.character;
 
-            if (player.disposed || now - record.time > 500) {
+            if (player.disposed || now - record.time > PLAYER_RECORD_EXPIRY_MS) {
                 entry.players.delete(record);
                 continue;
             }

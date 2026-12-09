@@ -1,15 +1,3 @@
-// ==UserScript==
-// @name         SpeedBall Legends: ESP Plus
-// @namespace    local.speedballlegends.esp
-// @version      2.0.0
-// @description  SpeedBall Legends: ESP Menu with player names, player counter, and camera FOV
-// @match        https://play.speedballlegends.com/*
-// @run-at       document-start
-// @grant        none
-// @sandbox      raw
-// @noframes
-// ==/UserScript==
-
 (() => {
     'use strict';
 

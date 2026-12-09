@@ -32,8 +32,8 @@
 
         // Chams
         modelTint: false,
-        redModelColor: '#ff5555',
-        blueModelColor: '#4c9aff',
+        redModelColor: '#ffff00',
+        blueModelColor: '#00ffff',
 
         // Counter
         enemyCounter: true,

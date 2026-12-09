@@ -580,6 +580,8 @@
         let focusedBeforeMenu = null;
         let pointerBeforeMenu = null;
         let gamePauseWasOpen = false;
+        let hudPointerReleasePending = false;
+        let gamePointerStateNeedsSync = false;
         let drag = null;
         let suppressClick = false;
         let nativeStatsClickTarget = null;
@@ -631,6 +633,20 @@
 
         window.addEventListener('resize', keepOnScreen);
 
+        function releasePointerForHud() {
+            if (!document.pointerLockElement || hudPointerReleasePending) return;
+
+            hudPointerReleasePending = true;
+            document.exitPointerLock();
+        }
+
+        function syncGamePointerState() {
+            if (!gamePointerStateNeedsSync || !panel.hidden || document.pointerLockElement) return;
+
+            gamePointerStateNeedsSync = false;
+            document.dispatchEvent(new Event('pointerlockchange'));
+        }
+
         function setMenuOpen(open) {
             panel.hidden = !open;
             backdrop.hidden = !open;
@@ -644,7 +660,7 @@
 
                 // The game's blur handler clears its held input state.
                 window.dispatchEvent(new Event('blur'));
-                if (document.pointerLockElement) document.exitPointerLock();
+                releasePointerForHud();
                 tabs.find(tab => tab.tabIndex === 0)?.focus({ preventScroll: true });
                 return;
             }
@@ -660,17 +676,23 @@
             pointerBeforeMenu = null;
             if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
 
-            if (!previousPointer?.isConnected) return;
+            if (!previousPointer?.isConnected) {
+                syncGamePointerState();
+                return;
+            }
             const pause = document.querySelector('.gm-pause:not([hidden])');
             if (pause) {
+                syncGamePointerState();
                 if (!gamePauseWasOpen) pause.querySelector('[data-a="resume"]')?.click();
                 return;
             }
 
             if (!document.pointerLockElement) {
                 try {
-                    Promise.resolve(previousPointer.requestPointerLock()).catch(() => {});
-                } catch {}
+                    Promise.resolve(previousPointer.requestPointerLock()).catch(syncGamePointerState);
+                } catch {
+                    syncGamePointerState();
+                }
             }
         }
 
@@ -678,8 +700,24 @@
             setMenuOpen(panel.hidden);
         }
 
-        document.addEventListener('pointerlockchange', () => {
-            if (!panel.hidden && document.pointerLockElement) document.exitPointerLock();
+        document.addEventListener('pointerlockchange', event => {
+            if (hudPointerReleasePending && !document.pointerLockElement) {
+                hudPointerReleasePending = false;
+                if (!panel.hidden) {
+                    // The game opens Pause on unlock. Defer only the HUD's own release.
+                    gamePointerStateNeedsSync = true;
+                    event.stopImmediatePropagation();
+                    return;
+                }
+            }
+
+            gamePointerStateNeedsSync = false;
+            if (!panel.hidden) releasePointerForHud();
+        }, true);
+
+        document.addEventListener('pointerlockerror', () => {
+            hudPointerReleasePending = false;
+            syncGamePointerState();
         });
 
         button.addEventListener('click', event => {

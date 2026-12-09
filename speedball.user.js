@@ -32,6 +32,7 @@
 
         // Chams
         modelTint: false,
+        selfChams: true,
         redModelColor: '#ffff00',
         blueModelColor: '#00ffff',
         modelTintTransparency: 0,
@@ -515,13 +516,16 @@
                     <label>Enable Chams
                         <input type="checkbox" name="modelTint">
                     </label>
+                    <label>Self Chams
+                        <input type="checkbox" name="selfChams">
+                    </label>
                     <label>Red Model Color
                         <input type="color" name="redModelColor">
                     </label>
                     <label>Blue Model Color
                         <input type="color" name="blueModelColor">
                     </label>
-                    <label>Tint Transparency
+                    <label>Transparency
                         <input type="range" name="modelTintTransparency" min="0" max="100">
                         <span class="range-value" aria-hidden="true"></span>
                     </label>
@@ -867,7 +871,7 @@
                     analytics.sync();
                     keepOnScreen();
                 }
-                if (['modelTint', 'redModelColor', 'blueModelColor', 'modelTintTransparency'].includes(key)) {
+                if (['modelTint', 'selfChams', 'redModelColor', 'blueModelColor', 'modelTintTransparency'].includes(key)) {
                     refreshChamColors();
                 }
             });
@@ -1275,34 +1279,38 @@
         };
     }
 
-    function getChamTintStrength() {
-        return settings.modelTint ? (100 - settings.modelTintTransparency) / 100 : 0;
+    function getChamTintStrength(isLocal) {
+        return settings.modelTint && (!isLocal || settings.selfChams)
+            ? (100 - settings.modelTintTransparency) / 100
+            : 0;
     }
 
     function refreshChamColors() {
-        const strength = getChamTintStrength();
         for (const tint of chamUniformsByMaterial.values()) {
-            tint.strength.value = strength;
+            tint.strength.value = getChamTintStrength(tint.isLocal);
             tint.color.value.set(tint.isBlue ? settings.blueModelColor : settings.redModelColor);
         }
     }
 
-    function attachChamShader(material, isBlue) {
+    function attachChamShader(material, isBlue, isLocal) {
         if (!material?.color?.isColor) return;
 
         const current = chamUniformsByMaterial.get(material);
         if (current) {
-            if (current.isBlue !== isBlue) {
+            if (current.isBlue !== isBlue || current.isLocal !== isLocal) {
                 current.isBlue = isBlue;
+                current.isLocal = isLocal;
                 current.color.value.set(isBlue ? settings.blueModelColor : settings.redModelColor);
+                current.strength.value = getChamTintStrength(isLocal);
             }
             return;
         }
 
         const tint = {
             isBlue,
+            isLocal,
             color: { value: material.color.clone().set(isBlue ? settings.blueModelColor : settings.redModelColor) },
-            strength: { value: getChamTintStrength() }
+            strength: { value: getChamTintStrength(isLocal) }
         };
         const compile = material.onBeforeCompile;
         const cacheKey = material.customProgramCacheKey;
@@ -1338,7 +1346,7 @@ if (sblModelTintStrength < 1.0) {
         material.needsUpdate = true;
     }
 
-    function getChamGearMaterial(original, isBlue) {
+    function getChamGearMaterial(original, isBlue, isLocal) {
         let variants = chamGearVariants.get(original);
         if (!variants) {
             variants = new Map();
@@ -1350,14 +1358,15 @@ if (sblModelTintStrength < 1.0) {
             });
         }
 
-        let material = variants.get(isBlue);
+        const variantKey = `${isBlue}:${isLocal}`;
+        let material = variants.get(variantKey);
         if (!material) {
             material = original.clone();
             material.onBeforeCompile = original.onBeforeCompile.bind(original);
             material.customProgramCacheKey = original.customProgramCacheKey.bind(original);
-            attachChamShader(material, isBlue);
+            attachChamShader(material, isBlue, isLocal);
             chamGearSourceByVariant.set(material, original);
-            variants.set(isBlue, material);
+            variants.set(variantKey, material);
         }
         return material;
     }
@@ -1366,26 +1375,27 @@ if (sblModelTintStrength < 1.0) {
         if (!settings.modelTint && chamUniformsByMaterial.size === 0) return;
 
         const isBlue = Number(character.team) === 1;
-        if (settings.modelTint) {
-            attachChamShader(character.rigged?.body?.material, isBlue);
-            attachChamShader(character.bodyMat, isBlue);
-            attachChamShader(character.headband?.material, isBlue);
+        const isLocal = Boolean(character.isLocal);
+        const tintPlayer = settings.modelTint && (!isLocal || settings.selfChams);
+        if (tintPlayer) {
+            attachChamShader(character.rigged?.body?.material, isBlue, isLocal);
+            attachChamShader(character.bodyMat, isBlue, isLocal);
+            attachChamShader(character.headband?.material, isBlue, isLocal);
         }
 
         for (const mesh of character.meshes ?? []) {
             const current = mesh.material;
             const original = chamGearSourceByVariant.get(current) ?? current;
-            if (!settings.modelTint) {
+            if (!tintPlayer) {
                 if (original !== current) mesh.material = original;
                 continue;
             }
 
-            // The game shares gear materials across players. Keep separate team variants
-            // and leave the native shadow and outline materials on their original meshes.
+            // Keep local gear independent of teammates' shared materials.
             if (original === character.bodyMat || !original?.userData?.cel ||
                 !original.color?.isColor || original.userData.shadowOnly || original.userData.hullScale) continue;
 
-            const material = getChamGearMaterial(original, isBlue);
+            const material = getChamGearMaterial(original, isBlue, isLocal);
             if (material !== current) mesh.material = material;
         }
     }

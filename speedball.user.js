@@ -1,73 +1,84 @@
 (() => {
     'use strict';
 
-    const MAX_STALE_MS = 250;
-    const MAX_DPR = 2;
-    const MIN_FOV = 35;
-    const MAX_FOV = 110;
-    const storageKey = 'speedball.overlay.settings.v1';
-    const jerseyNames = new WeakMap();
-    const modelTints = new Map();
-    const matchStats = watchMatchStats();
+    const PLAYER_RECORD_EXPIRY_MS = 250;
+    const MAX_OVERLAY_PIXEL_RATIO = 2;
+    const MIN_VERTICAL_FOV = 35;
+    const MAX_VERTICAL_FOV = 110;
+    const HUD_SETTINGS_STORAGE_KEY = 'speedball.overlay.settings.v1';
+    const jerseyNamesByCanvas = new WeakMap();
+    const chamUniformsByMaterial = new Map();
+    const matchTelemetry = observeMatchTelemetry();
 
-    captureJerseyNames();
+    hookJerseyNameRendering();
 
-    const defaults = {
+    const HUD_DEFAULTS = {
+        // ESP
+        enemyBoxes: true,
+        enemyNames: true,
+        teamBoxes: true,
+        teamNames: true,
+        nameSize: 13,
+        style: 'full',
+        thickness: 2,
+
+        // Colors
         redteam: '#ffff00',
         blueteam: '#00ffff',
         botNameColor: '#ff69b4',
         playerNameColor: '#ffffff',
+
+        // Chams
         modelTint: false,
         redModelColor: '#ff5555',
         blueModelColor: '#4c9aff',
-        thickness: 2,
-        style: 'full',
-        enemyBoxes: true,
-        teamBoxes: true,
-        enemyNames: true,
-        teamNames: true,
-        nameSize: 13,
+
+        // Counter
         enemyCounter: true,
         teamCounter: true,
-        showAnalytics: true,
         position: 13,
-        fovOverride: true,
-        fov: 65,
+
+        // Camera
+        fovOverride: false,
+        fov: 83,
+
+        // Settings
+        showAnalytics: true,
         menuShortcut: 'key:Insert'
     };
 
-    const settings = { ...defaults };
+    const settings = { ...HUD_DEFAULTS };
 
     try {
-        const saved = JSON.parse(localStorage.getItem(storageKey)) || {};
+        const saved = JSON.parse(localStorage.getItem(HUD_SETTINGS_STORAGE_KEY)) || {};
         const legacy = {
             enemyBoxes: saved.boxes,
-            teamBoxes: saved.boxes !== false && saved.showTeam !== false,
             enemyNames: saved.showNames,
+            teamBoxes: saved.boxes !== false && saved.showTeam !== false,
             teamNames: saved.showNames !== false && (saved.showTeamNames ?? saved.showTeam) !== false,
             enemyCounter: saved.counter,
             teamCounter: saved.counter,
             menuShortcut: saved.menuHotkey === 'key:Insert' ? undefined : saved.menuHotkey
         };
 
-        for (const key of Object.keys(defaults)) {
+        for (const key of Object.keys(HUD_DEFAULTS)) {
             const value = saved[key] ?? legacy[key];
 
-            if (typeof value !== typeof defaults[key]) continue;
+            if (typeof value !== typeof HUD_DEFAULTS[key]) continue;
             if (key === 'style' && !['full', 'corners', 'filled'].includes(value)) continue;
             if (['redteam', 'blueteam', 'botNameColor', 'playerNameColor', 'redModelColor', 'blueModelColor'].includes(key) &&
                 !/^#[0-9a-f]{6}$/i.test(value)) continue;
             if (key === 'position' && !(value >= 0 && value <= 90)) continue;
             if (key === 'thickness' && !(value >= 1 && value <= 8)) continue;
             if (key === 'nameSize' && !(Number.isInteger(value) && value >= 10 && value <= 32)) continue;
-            if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_FOV && value <= MAX_FOV)) continue;
+            if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_VERTICAL_FOV && value <= MAX_VERTICAL_FOV)) continue;
             if (key === 'menuShortcut' && !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
 
             settings[key] = key === 'position' ? Math.max(1, value) : value;
         }
     } catch {}
 
-    function captureJerseyNames() {
+    function hookJerseyNameRendering() {
         const context = CanvasRenderingContext2D.prototype;
         const fillText = context.fillText;
 
@@ -96,9 +107,9 @@
                 const name = text.trim();
 
                 if (name && name !== 'LEGENDS') {
-                    jerseyNames.set(canvas, name);
+                    jerseyNamesByCanvas.set(canvas, name);
                 } else {
-                    jerseyNames.delete(canvas);
+                    jerseyNamesByCanvas.delete(canvas);
                 }
             }
 
@@ -106,7 +117,7 @@
         };
     }
 
-    function setupMenu() {
+    function mountHudMenu() {
         const host = document.createElement('div');
         host.style.cssText =
             'all:initial;position:fixed;top:10px;right:10px;z-index:2147483647';
@@ -455,11 +466,11 @@
                     <label>Enemy Boxes
                         <input type="checkbox" name="enemyBoxes">
                     </label>
-                    <label>Team Boxes
-                        <input type="checkbox" name="teamBoxes">
-                    </label>
                     <label>Enemy Names
                         <input type="checkbox" name="enemyNames">
+                    </label>
+                    <label>Team Boxes
+                        <input type="checkbox" name="teamBoxes">
                     </label>
                     <label>Team Names
                         <input type="checkbox" name="teamNames">
@@ -526,7 +537,7 @@
                         <input type="checkbox" name="fovOverride">
                     </label>
                     <label>Vertical FOV
-                        <input type="range" name="fov" min="${MIN_FOV}" max="${MAX_FOV}">
+                        <input type="range" name="fov" min="${MIN_VERTICAL_FOV}" max="${MAX_VERTICAL_FOV}">
                         <span class="range-value" aria-hidden="true"></span>
                     </label>
                 </div>
@@ -736,7 +747,7 @@
 
         function saveSettings() {
             try {
-                localStorage.setItem(storageKey, JSON.stringify(settings));
+                localStorage.setItem(HUD_SETTINGS_STORAGE_KEY, JSON.stringify(settings));
             } catch {}
         }
 
@@ -779,7 +790,7 @@
 
         syncHotkey();
 
-        const analytics = setupAnalytics(root, button => {
+        const analytics = createHudAnalytics(root, button => {
             nativeStatsClickTarget = button;
 
             try {
@@ -811,7 +822,7 @@
                     keepOnScreen();
                 }
                 if (key === 'modelTint' || key === 'redModelColor' || key === 'blueModelColor') {
-                    refreshModelTints();
+                    refreshChamColors();
                 }
             });
 
@@ -820,17 +831,17 @@
 
         root.getElementById('reset-config').addEventListener('click', () => {
             try {
-                localStorage.removeItem(storageKey);
+                localStorage.removeItem(HUD_SETTINGS_STORAGE_KEY);
             } catch {
                 configStatus.textContent = 'Could not clear saved settings.';
                 keepOnScreen();
                 return;
             }
 
-            Object.assign(settings, defaults);
+            Object.assign(settings, HUD_DEFAULTS);
             controls.forEach(syncControl);
             analytics.sync();
-            refreshModelTints();
+            refreshChamColors();
             bindingHotkey = false;
             pendingModifier = null;
             hotkeyStatus.textContent = '';
@@ -1009,12 +1020,12 @@
     }
 
     if (document.body) {
-        setupMenu();
+        mountHudMenu();
     } else {
-        document.addEventListener('DOMContentLoaded', setupMenu, { once: true });
+        document.addEventListener('DOMContentLoaded', mountHudMenu, { once: true });
     }
 
-    function watchMatchStats() {
+    function observeMatchTelemetry() {
         let board = null;
         let matchId = null;
         let localSlot = null;
@@ -1081,7 +1092,7 @@
         return state;
     }
 
-    function setupAnalytics(root, clickNetSetting) {
+    function createHudAnalytics(root, clickNetSetting) {
         const strip = root.getElementById('analytics-strip');
         const fpsOutput = root.getElementById('analytics-fps');
         const pingOutput = root.getElementById('analytics-ping');
@@ -1169,7 +1180,7 @@
 
             setReading(fpsOutput, fps > 0 ? String(Math.round(fps)) : '—');
             setReading(frameOutput, fps > 0 && Number.isFinite(frameMs) ? `${frameMs.toFixed(1)} ms` : '—');
-            updatePing(matchStats.value ?? (/^\d+$/.test(boardPing ?? '') ? Number(boardPing) : null));
+            updatePing(matchTelemetry.value ?? (/^\d+$/.test(boardPing ?? '') ? Number(boardPing) : null));
             setReading(jitterOutput, hasNetworkSample ? `${latency[2]} ms` : '—');
         }
 
@@ -1196,13 +1207,13 @@
                 strip.hidden = !settings.showAnalytics;
 
                 if (settings.showAnalytics) {
-                    matchStats.onUpdate = updatePing;
-                    updatePing(matchStats.value);
+                    matchTelemetry.onUpdate = updatePing;
+                    updatePing(matchTelemetry.value);
                     if (animation === null) animation = requestAnimationFrame(sample);
                     return;
                 }
 
-                matchStats.onUpdate = null;
+                matchTelemetry.onUpdate = null;
                 if (animation !== null) cancelAnimationFrame(animation);
                 animation = null;
                 sampleStart = null;
@@ -1218,124 +1229,21 @@
         };
     }
 
-    const MARKER = /^character-(red|blue)-/;
-    const scenes = new WeakMap();
-    const hooked = new WeakSet();
-    const records = new WeakMap();
-
-    let overlay, ctx, source, activeScene;
-    let lastFrame = -Infinity;
-    let width = 0, height = 0, pixelRatio = 1;
-
-    const originalSet = Map.prototype.set;
-
-    const bootstrapSet = function (key, value) {
-        const result = Reflect.apply(originalSet, this, arguments);
-
-        if (
-            key && value &&
-            value.root === key &&
-            typeof key.name === 'string' &&
-            MARKER.test(key.name) &&
-            Array.isArray(value.boneWorld) &&
-            value.deps?.scene?.isScene &&
-            value.deps?.view?.isCamera &&
-            typeof value.update === 'function'
-        ) {
-            const proto = Object.getPrototypeOf(value);
-
-            if (
-                installCharacterHook(proto) &&
-                Map.prototype.set === bootstrapSet
-            ) {
-                Map.prototype.set = originalSet;
-            }
-        }
-
-        return result;
-    };
-
-    Map.prototype.set = bootstrapSet;
-
-    function installCharacterHook(proto) {
-        if (hooked.has(proto)) return true;
-
-        const update = proto.update;
-        if (typeof update !== 'function') return false;
-
-        const wrapped = function (pose, state, dt) {
-            const result = Reflect.apply(update, this, arguments);
-
-            if (
-                !this.disposed &&
-                !this.referee &&
-                !this.only &&
-                !this.dev &&
-                this.deps?.scene?.isScene &&
-                this.deps?.view?.isCamera &&
-                pose?.spheres?.length >= 40 &&
-                state
-            ) {
-                try {
-                    register(this, pose, state);
-                } catch (_) {}
-            }
-
-            return result;
-        };
-
-        try {
-            proto.update = wrapped;
-            if (proto.update !== wrapped) return false;
-
-            hooked.add(proto);
-            return true;
-        } catch (_) {
-            return false;
-        }
-    }
-
-    function updateCameraFov(entry, camera) {
-        if (!camera.isPerspectiveCamera || !Number.isFinite(camera.fov)) return;
-
-        if (!settings.fovOverride) {
-            if (entry.appliedFov === null) return;
-
-            if (camera.fov === entry.appliedFov && camera.fov !== entry.nativeFov) {
-                camera.fov = entry.nativeFov;
-                camera.updateProjectionMatrix();
-            }
-
-            entry.appliedFov = null;
-            return;
-        }
-
-        // The game can set a new FOV for aim, movement, or spectating.
-        if (camera.fov !== entry.appliedFov) entry.nativeFov = camera.fov;
-
-        if (camera.fov !== settings.fov) {
-            camera.fov = settings.fov;
-            camera.updateProjectionMatrix();
-        }
-
-        entry.appliedFov = camera.fov;
-    }
-
-    function refreshModelTints() {
-        for (const tint of modelTints.values()) {
+    function refreshChamColors() {
+        for (const tint of chamUniformsByMaterial.values()) {
             tint.enabled.value = settings.modelTint ? 1 : 0;
             tint.color.value.set(tint.isBlue ? settings.blueModelColor : settings.redModelColor);
         }
     }
 
-    function updatePlayerModelTint(character) {
+    function attachPlayerChamTint(character) {
         if (!settings.modelTint) return;
 
         const material = character.rigged?.body?.material ?? character.bodyMat;
         if (!material?.userData?.cel || !material.color?.isColor) return;
 
         const isBlue = Number(character.team) === 1;
-        const current = modelTints.get(material);
+        const current = chamUniformsByMaterial.get(material);
         if (current) {
             if (current.isBlue !== isBlue) {
                 current.isBlue = isBlue;
@@ -1374,14 +1282,117 @@ ${output}`);
         material.customProgramCacheKey = function () {
             return cacheKey.call(this) + '|sbl-model-tint';
         };
-        material.addEventListener('dispose', () => modelTints.delete(material));
-        modelTints.set(material, tint);
+        material.addEventListener('dispose', () => chamUniformsByMaterial.delete(material));
+        chamUniformsByMaterial.set(material, tint);
         material.needsUpdate = true;
     }
 
-    function register(character, pose, state) {
+    const PLAYER_MODEL_NAME_PATTERN = /^character-(red|blue)-/;
+    const overlayStateByScene = new WeakMap();
+    const hookedPlayerPrototypes = new WeakSet();
+    const overlayRecordsByPlayer = new WeakMap();
+
+    let overlayCanvas, overlayContext, gameCanvas, activeOverlayScene;
+    let lastOverlayDrawTime = -Infinity;
+    let width = 0, height = 0, pixelRatio = 1;
+
+    const nativeMapSet = Map.prototype.set;
+
+    const detectPlayerModelOnMapSet = function (key, value) {
+        const result = Reflect.apply(nativeMapSet, this, arguments);
+
+        if (
+            key && value &&
+            value.root === key &&
+            typeof key.name === 'string' &&
+            PLAYER_MODEL_NAME_PATTERN.test(key.name) &&
+            Array.isArray(value.boneWorld) &&
+            value.deps?.scene?.isScene &&
+            value.deps?.view?.isCamera &&
+            typeof value.update === 'function'
+        ) {
+            const proto = Object.getPrototypeOf(value);
+
+            if (
+                hookPlayerModelUpdates(proto) &&
+                Map.prototype.set === detectPlayerModelOnMapSet
+            ) {
+                Map.prototype.set = nativeMapSet;
+            }
+        }
+
+        return result;
+    };
+
+    Map.prototype.set = detectPlayerModelOnMapSet;
+
+    function hookPlayerModelUpdates(proto) {
+        if (hookedPlayerPrototypes.has(proto)) return true;
+
+        const update = proto.update;
+        if (typeof update !== 'function') return false;
+
+        const wrapped = function (pose, state, dt) {
+            const result = Reflect.apply(update, this, arguments);
+
+            if (
+                !this.disposed &&
+                !this.referee &&
+                !this.only &&
+                !this.dev &&
+                this.deps?.scene?.isScene &&
+                this.deps?.view?.isCamera &&
+                pose?.spheres?.length >= 40 &&
+                state
+            ) {
+                try {
+                    refreshPlayerOverlayRecord(this, pose, state);
+                } catch (_) {}
+            }
+
+            return result;
+        };
+
+        try {
+            proto.update = wrapped;
+            if (proto.update !== wrapped) return false;
+
+            hookedPlayerPrototypes.add(proto);
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function applyVerticalFovOverride(entry, camera) {
+        if (!camera.isPerspectiveCamera || !Number.isFinite(camera.fov)) return;
+
+        if (!settings.fovOverride) {
+            if (entry.appliedFov === null) return;
+
+            if (camera.fov === entry.appliedFov && camera.fov !== entry.nativeFov) {
+                camera.fov = entry.nativeFov;
+                camera.updateProjectionMatrix();
+            }
+
+            entry.appliedFov = null;
+            return;
+        }
+
+        // The game can set a new FOV for aim, movement, or spectating.
+        if (camera.fov !== entry.appliedFov) entry.nativeFov = camera.fov;
+
+        if (camera.fov !== settings.fov) {
+            camera.fov = settings.fov;
+            camera.updateProjectionMatrix();
+        }
+
+        entry.appliedFov = camera.fov;
+    }
+
+    function refreshPlayerOverlayRecord(character, pose, state) {
         const scene = character.deps.scene;
-        let entry = scenes.get(scene);
+        let entry = overlayStateByScene.get(scene);
 
         if (!entry) {
             entry = {
@@ -1392,7 +1403,7 @@ ${output}`);
                 appliedFov: null
             };
 
-            scenes.set(scene, entry);
+            overlayStateByScene.set(scene, entry);
 
             const previousBeforeRender = scene.onBeforeRender;
 
@@ -1402,7 +1413,7 @@ ${output}`);
                 }
 
                 if (camera === entry.camera && renderedScene === scene) {
-                    updateCameraFov(entry, camera);
+                    applyVerticalFovOverride(entry, camera);
                 }
             };
 
@@ -1415,15 +1426,15 @@ ${output}`);
 
                 if (camera === entry.camera && renderedScene === scene) {
                     try {
-                        draw(entry, renderer, camera);
+                        drawPlayerOverlay(entry, renderer, camera);
                     } catch (_) {
-                        clear();
+                        hidePlayerOverlay();
                     }
                 }
             };
         }
 
-        let record = records.get(character);
+        let record = overlayRecordsByPlayer.get(character);
 
         if (!record) {
             record = {
@@ -1434,7 +1445,7 @@ ${output}`);
                 time: 0
             };
 
-            records.set(character, record);
+            overlayRecordsByPlayer.set(character, record);
         } else if (record.entry !== entry) {
             record.entry.players.delete(record);
             if (record.entry.local === record) record.entry.local = null;
@@ -1452,18 +1463,18 @@ ${output}`);
             entry.local = record;
         }
 
-        updatePlayerModelTint(character);
+        attachPlayerChamTint(character);
     }
 
-    function clear() {
-        if (overlay && overlay.style.visibility !== 'hidden') {
-            overlay.style.visibility = 'hidden';
+    function hidePlayerOverlay() {
+        if (overlayCanvas && overlayCanvas.style.visibility !== 'hidden') {
+            overlayCanvas.style.visibility = 'hidden';
         }
     }
 
-    function prepareCanvas(canvas) {
+    function prepareOverlayCanvas(canvas) {
         if (!canvas?.isConnected || !document.body) {
-            clear();
+            hidePlayerOverlay();
             return false;
         }
 
@@ -1473,17 +1484,17 @@ ${output}`);
             fullscreen &&
             (fullscreen === canvas || !fullscreen.contains(canvas))
         ) {
-            clear();
+            hidePlayerOverlay();
             return false;
         }
 
         const parent = fullscreen || document.body;
 
-        if (!overlay) {
-            overlay = document.createElement('canvas');
-            overlay.setAttribute('aria-hidden', 'true');
+        if (!overlayCanvas) {
+            overlayCanvas = document.createElement('canvas');
+            overlayCanvas.setAttribute('aria-hidden', 'true');
 
-            overlay.style.cssText = [
+            overlayCanvas.style.cssText = [
                 'position:fixed',
                 'left:0',
                 'top:0',
@@ -1495,63 +1506,63 @@ ${output}`);
                 'visibility:hidden'
             ].join(';');
 
-            ctx = overlay.getContext('2d', { alpha: true });
+            overlayContext = overlayCanvas.getContext('2d', { alpha: true });
 
-            if (!ctx) {
-                overlay = null;
+            if (!overlayContext) {
+                overlayCanvas = null;
                 return false;
             }
         }
 
-        if (overlay.parentNode !== parent) {
-            parent.appendChild(overlay);
+        if (overlayCanvas.parentNode !== parent) {
+            parent.appendChild(overlayCanvas);
         }
 
         const rect = canvas.getBoundingClientRect();
 
         if (!(rect.width > 0 && rect.height > 0)) {
-            clear();
+            hidePlayerOverlay();
             return false;
         }
 
-        const dpr = Math.min(MAX_DPR, Math.max(1, window.devicePixelRatio || 1));
+        const dpr = Math.min(MAX_OVERLAY_PIXEL_RATIO, Math.max(1, window.devicePixelRatio || 1));
         const pw = Math.max(1, Math.round(rect.width * dpr));
         const ph = Math.max(1, Math.round(rect.height * dpr));
 
-        const resized = overlay.width !== pw || overlay.height !== ph;
+        const resized = overlayCanvas.width !== pw || overlayCanvas.height !== ph;
         const scaleChanged = resized || width !== rect.width || height !== rect.height;
-        if (overlay.width !== pw) overlay.width = pw;
-        if (overlay.height !== ph) overlay.height = ph;
+        if (overlayCanvas.width !== pw) overlayCanvas.width = pw;
+        if (overlayCanvas.height !== ph) overlayCanvas.height = ph;
 
         if (
-            source !== canvas ||
+            gameCanvas !== canvas ||
             width !== rect.width ||
             height !== rect.height ||
             pixelRatio !== dpr
         ) {
-            overlay.style.width = `${rect.width}px`;
-            overlay.style.height = `${rect.height}px`;
+            overlayCanvas.style.width = `${rect.width}px`;
+            overlayCanvas.style.height = `${rect.height}px`;
         }
 
         const left = `${rect.left}px`;
         const top = `${rect.top}px`;
 
-        if (overlay.style.left !== left) overlay.style.left = left;
-        if (overlay.style.top !== top) overlay.style.top = top;
+        if (overlayCanvas.style.left !== left) overlayCanvas.style.left = left;
+        if (overlayCanvas.style.top !== top) overlayCanvas.style.top = top;
 
-        source = canvas;
+        gameCanvas = canvas;
         width = rect.width;
         height = rect.height;
         pixelRatio = dpr;
 
-        if (scaleChanged) ctx.setTransform(pw / width, 0, 0, ph / height, 0, 0);
+        if (scaleChanged) overlayContext.setTransform(pw / width, 0, 0, ph / height, 0, 0);
         return true;
     }
 
-    const BODY_SPHERES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15];
+    const PLAYER_BODY_SPHERE_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15];
     const box = new Float64Array(4);
 
-    function projectBody(spheres, camera) {
+    function projectPlayerBounds(spheres, camera) {
         const v = camera.matrixWorldInverse.elements;
         const p = camera.projectionMatrix.elements;
 
@@ -1560,7 +1571,7 @@ ${output}`);
         let maxX = -Infinity;
         let maxY = -Infinity;
 
-        for (const index of BODY_SPHERES) {
+        for (const index of PLAYER_BODY_SPHERE_INDICES) {
             const offset = index * 4;
             if (offset + 3 >= spheres.length) continue;
 
@@ -1619,14 +1630,14 @@ ${output}`);
         return box[2] >= 2 && box[3] >= 3;
     }
 
-    function teamColor(isBlueTeam) {
+    function getTeamOverlayColor(isBlueTeam) {
         return isBlueTeam ? settings.blueteam : settings.redteam;
     }
 
-    function drawBox(color) {
+    function drawPlayerBox(color) {
         const x = box[0], top = box[1], width = box[2], height = box[3];
 
-        ctx.beginPath();
+        overlayContext.beginPath();
 
         if (settings.style === 'corners') {
             const dx = width / 4;
@@ -1639,27 +1650,27 @@ ${output}`);
                 for (let edge = 0; edge < 2; edge++) {
                     const startY = top + edge * height;
 
-                    ctx.moveTo(endX, startY);
-                    ctx.lineTo(startX, startY);
-                    ctx.lineTo(startX, startY + (edge ? -dy : dy));
+                    overlayContext.moveTo(endX, startY);
+                    overlayContext.lineTo(startX, startY);
+                    overlayContext.lineTo(startX, startY + (edge ? -dy : dy));
                 }
             }
         } else {
-            ctx.rect(x, top, width, height);
+            overlayContext.rect(x, top, width, height);
 
             if (settings.style === 'filled') {
-                ctx.fillStyle = color + '38';
-                ctx.fill();
+                overlayContext.fillStyle = color + '38';
+                overlayContext.fill();
             }
         }
 
-        ctx.strokeStyle = '#000000';
-        ctx.lineWidth = settings.thickness + 3;
-        ctx.stroke();
+        overlayContext.strokeStyle = '#000000';
+        overlayContext.lineWidth = settings.thickness + 3;
+        overlayContext.stroke();
 
-        ctx.strokeStyle = color;
-        ctx.lineWidth = settings.thickness;
-        ctx.stroke();
+        overlayContext.strokeStyle = color;
+        overlayContext.lineWidth = settings.thickness;
+        overlayContext.stroke();
     }
 
     function drawPlayerName(name, isBot) {
@@ -1667,52 +1678,52 @@ ${output}`);
         const padding = 4;
         if (width <= padding * 2 || height < fontSize + padding * 2) return;
 
-        ctx.save();
-        ctx.font = `bold ${fontSize}px system-ui, "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "Yu Gothic", sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'top';
-        ctx.lineJoin = 'round';
-        ctx.lineWidth = 3;
-        ctx.strokeStyle = '#000000';
-        ctx.fillStyle = isBot ? settings.botNameColor : settings.playerNameColor;
+        overlayContext.save();
+        overlayContext.font = `bold ${fontSize}px system-ui, "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "Yu Gothic", sans-serif`;
+        overlayContext.textAlign = 'center';
+        overlayContext.textBaseline = 'top';
+        overlayContext.lineJoin = 'round';
+        overlayContext.lineWidth = 3;
+        overlayContext.strokeStyle = '#000000';
+        overlayContext.fillStyle = isBot ? settings.botNameColor : settings.playerNameColor;
 
         const maxWidth = Math.min(fontSize * 16, width - padding * 2);
-        const halfWidth = Math.min(ctx.measureText(name).width, maxWidth) / 2;
+        const halfWidth = Math.min(overlayContext.measureText(name).width, maxWidth) / 2;
         const center = Math.max(
             padding + halfWidth,
             Math.min(width - padding - halfWidth, box[0] + box[2] / 2)
         );
         const top = Math.max(padding, box[1] - fontSize - 8);
 
-        ctx.strokeText(name, center, top, maxWidth);
-        ctx.fillText(name, center, top, maxWidth);
-        ctx.restore();
+        overlayContext.strokeText(name, center, top, maxWidth);
+        overlayContext.fillText(name, center, top, maxWidth);
+        overlayContext.restore();
     }
 
-    function draw(entry, renderer, camera) {
+    function drawPlayerOverlay(entry, renderer, camera) {
         const now = performance.now();
         const local = entry.local;
         const counterEnabled = settings.enemyCounter || settings.teamCounter;
-        const overlayEnabled = settings.enemyBoxes || settings.teamBoxes ||
-            settings.enemyNames || settings.teamNames || counterEnabled;
+        const overlayEnabled = settings.enemyBoxes || settings.enemyNames ||
+            settings.teamBoxes || settings.teamNames || counterEnabled;
 
         if (
             !overlayEnabled ||
             !local ||
             local.character.disposed ||
-            now - local.time > MAX_STALE_MS ||
+            now - local.time > PLAYER_RECORD_EXPIRY_MS ||
             !camera.isPerspectiveCamera ||
             document.hidden
         ) {
-            if (activeScene === entry || !overlayEnabled) clear();
+            if (activeOverlayScene === entry || !overlayEnabled) hidePlayerOverlay();
             return;
         }
 
-        if (!prepareCanvas(renderer.domElement)) return;
+        if (!prepareOverlayCanvas(renderer.domElement)) return;
 
-        activeScene = entry;
-        lastFrame = now;
-        ctx.clearRect(0, 0, width, height);
+        activeOverlayScene = entry;
+        lastOverlayDrawTime = now;
+        overlayContext.clearRect(0, 0, width, height);
 
         const localIsBlue = Number(local.character.team) === 1;
         let teamRemaining = 0;
@@ -1721,7 +1732,7 @@ ${output}`);
         for (const record of entry.players) {
             const player = record.character;
 
-            if (player.disposed || now - record.time > MAX_STALE_MS) {
+            if (player.disposed || now - record.time > PLAYER_RECORD_EXPIRY_MS) {
                 entry.players.delete(record);
                 continue;
             }
@@ -1741,17 +1752,17 @@ ${output}`);
 
             const showBox = isTeammate ? settings.teamBoxes : settings.enemyBoxes;
             const showName = isTeammate ? settings.teamNames : settings.enemyNames;
-            const botName = showName ? matchStats.getBotName(record.slot) : null;
-            const name = showName && (botName || jerseyNames.get(player.rigged?.atlas?.image));
+            const botName = showName ? matchTelemetry.getBotName(record.slot) : null;
+            const name = showName && (botName || jerseyNamesByCanvas.get(player.rigged?.atlas?.image));
 
             if (!showBox && !name) continue;
-            if (!projectBody(record.spheres, camera)) continue;
+            if (!projectPlayerBounds(record.spheres, camera)) continue;
 
-            if (showBox) drawBox(teamColor(playerIsBlue));
+            if (showBox) drawPlayerBox(getTeamOverlayColor(playerIsBlue));
             if (name) drawPlayerName(name, botName !== null);
         }
 
-        if (overlay.style.visibility !== 'visible') overlay.style.visibility = 'visible';
+        if (overlayCanvas.style.visibility !== 'visible') overlayCanvas.style.visibility = 'visible';
 
         if (!counterEnabled) return;
 
@@ -1760,14 +1771,14 @@ ${output}`);
         if (settings.teamCounter) {
             labels.push({
                 text: `Team remaining: ${teamRemaining}`,
-                color: teamColor(localIsBlue)
+                color: getTeamOverlayColor(localIsBlue)
             });
         }
 
         if (settings.enemyCounter) {
             labels.push({
                 text: `Enemies remaining: ${enemyRemaining}`,
-                color: teamColor(!localIsBlue)
+                color: getTeamOverlayColor(!localIsBlue)
             });
         }
 
@@ -1775,14 +1786,14 @@ ${output}`);
         const top = Math.round(height * settings.position / 100);
         const gap = fontSize;
 
-        ctx.font = `bold ${fontSize}px system-ui, sans-serif`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'top';
-        ctx.lineWidth = 4;
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = '#000000';
+        overlayContext.font = `bold ${fontSize}px system-ui, sans-serif`;
+        overlayContext.textAlign = 'left';
+        overlayContext.textBaseline = 'top';
+        overlayContext.lineWidth = 4;
+        overlayContext.lineJoin = 'round';
+        overlayContext.strokeStyle = '#000000';
 
-        const labelWidths = labels.map(({ text }) => ctx.measureText(text).width);
+        const labelWidths = labels.map(({ text }) => overlayContext.measureText(text).width);
         const totalWidth = labelWidths.reduce((sum, value) => sum + value, 0) +
             gap * (labels.length - 1);
         const scale = Math.min(1, width * 0.95 / totalWidth);
@@ -1790,20 +1801,20 @@ ${output}`);
 
         for (const [index, { text, color }] of labels.entries()) {
             const labelWidth = labelWidths[index] * scale;
-            ctx.fillStyle = color;
-            ctx.strokeText(text, left, top, labelWidth);
-            ctx.fillText(text, left, top, labelWidth);
+            overlayContext.fillStyle = color;
+            overlayContext.strokeText(text, left, top, labelWidth);
+            overlayContext.fillText(text, left, top, labelWidth);
             left += labelWidth + gap * scale;
         }
     }
 
     setInterval(() => {
-        if (performance.now() - lastFrame > MAX_STALE_MS) clear();
-    }, MAX_STALE_MS);
+        if (performance.now() - lastOverlayDrawTime > PLAYER_RECORD_EXPIRY_MS) hidePlayerOverlay();
+    }, PLAYER_RECORD_EXPIRY_MS);
 
     document.addEventListener('visibilitychange', () => {
-        if (document.hidden) clear();
+        if (document.hidden) hidePlayerOverlay();
     });
 
-    document.addEventListener('fullscreenchange', clear);
+    document.addEventListener('fullscreenchange', hidePlayerOverlay);
 })();

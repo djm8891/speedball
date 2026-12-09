@@ -7,6 +7,7 @@
     const MAX_FOV = 110;
     const storageKey = 'speedball.overlay.settings.v1';
     const jerseyNames = new WeakMap();
+    const modelTints = new Map();
     const matchStats = watchMatchStats();
 
     captureJerseyNames();
@@ -16,6 +17,9 @@
         blueteam: '#00ffff',
         botNameColor: '#ff69b4',
         playerNameColor: '#ffffff',
+        modelTint: false,
+        redModelColor: '#ff5555',
+        blueModelColor: '#4c9aff',
         thickness: 2,
         style: 'full',
         enemyBoxes: true,
@@ -51,7 +55,7 @@
 
             if (typeof value !== typeof defaults[key]) continue;
             if (key === 'style' && !['full', 'corners', 'filled'].includes(value)) continue;
-            if (['redteam', 'blueteam', 'botNameColor', 'playerNameColor'].includes(key) &&
+            if (['redteam', 'blueteam', 'botNameColor', 'playerNameColor', 'redModelColor', 'blueModelColor'].includes(key) &&
                 !/^#[0-9a-f]{6}$/i.test(value)) continue;
             if (key === 'position' && !(value >= 0 && value <= 90)) continue;
             if (key === 'thickness' && !(value >= 1 && value <= 8)) continue;
@@ -437,6 +441,8 @@
                         aria-controls="boxes-panel" aria-selected="true">ESP</button>
                     <button type="button" role="tab" id="colors-tab" tabindex="-1"
                         aria-controls="colors-panel" aria-selected="false">Colors</button>
+                    <button type="button" role="tab" id="chams-tab" tabindex="-1"
+                        aria-controls="chams-panel" aria-selected="false">Chams</button>
                     <button type="button" role="tab" id="counter-tab" tabindex="-1"
                         aria-controls="counter-panel" aria-selected="false">Counter</button>
                     <button type="button" role="tab" id="camera-tab" tabindex="-1"
@@ -487,6 +493,18 @@
                     </label>
                     <label>Player Name Color
                         <input type="color" name="playerNameColor">
+                    </label>
+                </div>
+
+                <div role="tabpanel" id="chams-panel" aria-labelledby="chams-tab" hidden>
+                    <label>Enable Chams
+                        <input type="checkbox" name="modelTint">
+                    </label>
+                    <label>Red Model Color
+                        <input type="color" name="redModelColor">
+                    </label>
+                    <label>Blue Model Color
+                        <input type="color" name="blueModelColor">
                     </label>
                 </div>
 
@@ -792,6 +810,9 @@
                     analytics.sync();
                     keepOnScreen();
                 }
+                if (key === 'modelTint' || key === 'redModelColor' || key === 'blueModelColor') {
+                    refreshModelTints();
+                }
             });
 
             input.addEventListener('change', saveSettings);
@@ -809,6 +830,7 @@
             Object.assign(settings, defaults);
             controls.forEach(syncControl);
             analytics.sync();
+            refreshModelTints();
             bindingHotkey = false;
             pendingModifier = null;
             hotkeyStatus.textContent = '';
@@ -1299,6 +1321,64 @@
         entry.appliedFov = camera.fov;
     }
 
+    function refreshModelTints() {
+        for (const tint of modelTints.values()) {
+            tint.enabled.value = settings.modelTint ? 1 : 0;
+            tint.color.value.set(tint.isBlue ? settings.blueModelColor : settings.redModelColor);
+        }
+    }
+
+    function updatePlayerModelTint(character) {
+        if (!settings.modelTint) return;
+
+        const material = character.rigged?.body?.material ?? character.bodyMat;
+        if (!material?.userData?.cel || !material.color?.isColor) return;
+
+        const isBlue = Number(character.team) === 1;
+        const current = modelTints.get(material);
+        if (current) {
+            if (current.isBlue !== isBlue) {
+                current.isBlue = isBlue;
+                current.color.value.set(isBlue ? settings.blueModelColor : settings.redModelColor);
+            }
+            return;
+        }
+
+        const tint = {
+            isBlue,
+            color: { value: material.color.clone().set(isBlue ? settings.blueModelColor : settings.redModelColor) },
+            enabled: { value: 1 }
+        };
+        const compile = material.onBeforeCompile;
+        const cacheKey = material.customProgramCacheKey;
+
+        // This material belongs to the character. Change only its final RGB output.
+        material.onBeforeCompile = function (shader, renderer) {
+            compile.call(this, shader, renderer);
+
+            const output = '#include <opaque_fragment>';
+            if (!shader.fragmentShader.includes(output)) return;
+
+            shader.uniforms.sblModelTint = tint.color;
+            shader.uniforms.sblModelTintEnabled = tint.enabled;
+            shader.fragmentShader = `
+uniform vec3 sblModelTint;
+uniform float sblModelTintEnabled;
+` + shader.fragmentShader.replace(output, `
+if (sblModelTintEnabled > 0.5) {
+    float sblTintShade = dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722));
+    outgoingLight = sblModelTint * mix(0.4, 1.15, clamp(sblTintShade, 0.0, 1.0));
+}
+${output}`);
+        };
+        material.customProgramCacheKey = function () {
+            return cacheKey.call(this) + '|sbl-model-tint';
+        };
+        material.addEventListener('dispose', () => modelTints.delete(material));
+        modelTints.set(material, tint);
+        material.needsUpdate = true;
+    }
+
     function register(character, pose, state) {
         const scene = character.deps.scene;
         let entry = scenes.get(scene);
@@ -1371,6 +1451,8 @@
         if (character.isLocal) {
             entry.local = record;
         }
+
+        updatePlayerModelTint(character);
     }
 
     function clear() {

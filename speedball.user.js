@@ -8,6 +8,8 @@
     const HUD_SETTINGS_STORAGE_KEY = 'speedball.overlay.settings.v1';
     const jerseyNamesByCanvas = new WeakMap();
     const chamUniformsByMaterial = new Map();
+    const chamGearVariants = new WeakMap();
+    const chamGearSourceByVariant = new WeakMap();
     const matchTelemetry = observeMatchTelemetry();
 
     hookJerseyNameRendering();
@@ -1236,13 +1238,9 @@
         }
     }
 
-    function attachPlayerChamTint(character) {
-        if (!settings.modelTint) return;
+    function attachChamShader(material, isBlue) {
+        if (!material?.color?.isColor) return;
 
-        const material = character.rigged?.body?.material ?? character.bodyMat;
-        if (!material?.userData?.cel || !material.color?.isColor) return;
-
-        const isBlue = Number(character.team) === 1;
         const current = chamUniformsByMaterial.get(material);
         if (current) {
             if (current.isBlue !== isBlue) {
@@ -1260,7 +1258,7 @@
         const compile = material.onBeforeCompile;
         const cacheKey = material.customProgramCacheKey;
 
-        // This material belongs to the character. Change only its final RGB output.
+        // Change only the final RGB output of the native material.
         material.onBeforeCompile = function (shader, renderer) {
             compile.call(this, shader, renderer);
 
@@ -1285,6 +1283,58 @@ ${output}`);
         material.addEventListener('dispose', () => chamUniformsByMaterial.delete(material));
         chamUniformsByMaterial.set(material, tint);
         material.needsUpdate = true;
+    }
+
+    function getChamGearMaterial(original, isBlue) {
+        let variants = chamGearVariants.get(original);
+        if (!variants) {
+            variants = new Map();
+            chamGearVariants.set(original, variants);
+            original.addEventListener('dispose', () => {
+                for (const variant of variants.values()) variant.dispose();
+                variants.clear();
+                chamGearVariants.delete(original);
+            });
+        }
+
+        let material = variants.get(isBlue);
+        if (!material) {
+            material = original.clone();
+            material.onBeforeCompile = original.onBeforeCompile.bind(original);
+            material.customProgramCacheKey = original.customProgramCacheKey.bind(original);
+            attachChamShader(material, isBlue);
+            chamGearSourceByVariant.set(material, original);
+            variants.set(isBlue, material);
+        }
+        return material;
+    }
+
+    function attachPlayerChamTint(character) {
+        if (!settings.modelTint && chamUniformsByMaterial.size === 0) return;
+
+        const isBlue = Number(character.team) === 1;
+        if (settings.modelTint) {
+            attachChamShader(character.rigged?.body?.material, isBlue);
+            attachChamShader(character.bodyMat, isBlue);
+            attachChamShader(character.headband?.material, isBlue);
+        }
+
+        for (const mesh of character.meshes ?? []) {
+            const current = mesh.material;
+            const original = chamGearSourceByVariant.get(current) ?? current;
+            if (!settings.modelTint) {
+                if (original !== current) mesh.material = original;
+                continue;
+            }
+
+            // The game shares gear materials across players. Keep separate team variants
+            // and leave the native shadow and outline materials on their original meshes.
+            if (original === character.bodyMat || !original?.userData?.cel ||
+                !original.color?.isColor || original.userData.shadowOnly || original.userData.hullScale) continue;
+
+            const material = getChamGearMaterial(original, isBlue);
+            if (material !== current) mesh.material = material;
+        }
     }
 
     const PLAYER_MODEL_NAME_PATTERN = /^character-(red|blue)-/;

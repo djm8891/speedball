@@ -34,7 +34,7 @@
         modelTint: false,
         redModelColor: '#ffff00',
         blueModelColor: '#00ffff',
-        modelTintTransparency: 1,
+        modelTintTransparency: 0,
 
         // Counter
         enemyCounter: true,
@@ -74,7 +74,7 @@
             if (key === 'position' && !(value >= 0 && value <= 90)) continue;
             if (key === 'thickness' && !(value >= 1 && value <= 8)) continue;
             if (key === 'nameSize' && !(Number.isInteger(value) && value >= 10 && value <= 32)) continue;
-            if (key === 'modelTintTransparency' && !(Number.isInteger(value) && value >= 1 && value <= 100)) continue;
+            if (key === 'modelTintTransparency' && !(Number.isInteger(value) && value >= 0 && value <= 100)) continue;
             if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_VERTICAL_FOV && value <= MAX_VERTICAL_FOV)) continue;
             if (key === 'menuShortcut' && !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
 
@@ -522,7 +522,7 @@
                         <input type="color" name="blueModelColor">
                     </label>
                     <label>Tint Transparency
-                        <input type="range" name="modelTintTransparency" min="1" max="100">
+                        <input type="range" name="modelTintTransparency" min="0" max="100">
                         <span class="range-value" aria-hidden="true"></span>
                     </label>
                 </div>
@@ -1321,11 +1321,14 @@ uniform vec3 sblModelTint;
 uniform float sblModelTintStrength;
 ` + shader.fragmentShader.replace(output, `
 if (sblModelTintStrength > 0.0) {
-    float sblTintShade = dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722));
-    vec3 sblTintedLight = sblModelTint * mix(0.4, 1.15, clamp(sblTintShade, 0.0, 1.0));
-    outgoingLight = mix(outgoingLight, sblTintedLight, sblModelTintStrength);
+    outgoingLight = mix(outgoingLight, sblModelTint, sblModelTintStrength);
+    diffuseColor.a = mix(diffuseColor.a, 1.0, sblModelTintStrength);
 }
-${output}`);
+${output}`).replace('#include <fog_fragment>', `
+if (sblModelTintStrength < 1.0) {
+    #include <fog_fragment>
+}
+`);
         };
         material.customProgramCacheKey = function () {
             return cacheKey.call(this) + '|sbl-model-tint';

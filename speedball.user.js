@@ -32,7 +32,7 @@
 
         // Chams
         modelTint: false,
-        selfChams: true,
+        selfChams: false,
         redModelColor: '#ffff00',
         blueModelColor: '#00ffff',
         modelTintTransparency: 0,
@@ -44,7 +44,7 @@
 
         // Camera
         fovOverride: false,
-        fov: 83,
+        fov: 70,
 
         // Settings
         showAnalytics: true,

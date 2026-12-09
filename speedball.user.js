@@ -2,7 +2,6 @@
     'use strict';
 
     const PLAYER_RECORD_EXPIRY_MS = 250;
-    const PLAYER_STANCE_OUT = 6;
     const MAX_OVERLAY_PIXEL_RATIO = 2;
     const MIN_VERTICAL_FOV = 35;
     const MAX_VERTICAL_FOV = 110;
@@ -28,7 +27,6 @@
         // Colors
         redteam: '#ffff00',
         blueteam: '#00ffff',
-        outEnemyBoxColor: '#ff8f40',
         botNameColor: '#ff69b4',
         playerNameColor: '#ffffff',
 
@@ -70,7 +68,7 @@
 
             if (typeof value !== typeof HUD_DEFAULTS[key]) continue;
             if (key === 'style' && !['full', 'corners', 'filled'].includes(value)) continue;
-            if (['redteam', 'blueteam', 'outEnemyBoxColor', 'botNameColor', 'playerNameColor', 'redModelColor', 'blueModelColor'].includes(key) &&
+            if (['redteam', 'blueteam', 'botNameColor', 'playerNameColor', 'redModelColor', 'blueModelColor'].includes(key) &&
                 !/^#[0-9a-f]{6}$/i.test(value)) continue;
             if (key === 'position' && !(value >= 0 && value <= 90)) continue;
             if (key === 'thickness' && !(value >= 1 && value <= 8)) continue;
@@ -502,9 +500,6 @@
                     </label>
                     <label>Blue Team Color
                         <input type="color" name="blueteam">
-                    </label>
-                    <label>Out Enemy Box Color
-                        <input type="color" name="outEnemyBoxColor">
                     </label>
                     <label>Bot Name Color
                         <input type="color" name="botNameColor">
@@ -1550,7 +1545,6 @@ ${output}`);
         record.spheres = pose.spheres;
         record.slot = state.id;
         record.alive = state.alive === 1 || state.alive === true;
-        record.out = !record.alive && state.st === PLAYER_STANCE_OUT;
         record.time = performance.now();
 
         if (character.isLocal) {
@@ -1794,82 +1788,6 @@ ${output}`);
         overlayContext.restore();
     }
 
-    function getOutMarkerCoverBounds(entry, scene, now) {
-        if (entry.outMarkerCover && now - entry.outMarkerCover.time < 500) {
-            return entry.outMarkerCover.bounds;
-        }
-
-        const bounds = [];
-        scene.traverseVisible(mesh => {
-            if (!mesh.isMesh || !/^bunker-/.test(mesh.name) || mesh.name.endsWith('-ink')) return;
-
-            const geometry = mesh.geometry;
-            if (!geometry.boundingBox) geometry.computeBoundingBox();
-            if (!geometry.boundingBox) return;
-
-            if (mesh.isInstancedMesh) {
-                const matrix = mesh.matrixWorld.clone();
-                for (let index = 0; index < mesh.count; index++) {
-                    mesh.getMatrixAt(index, matrix);
-                    matrix.premultiply(mesh.matrixWorld);
-                    bounds.push(geometry.boundingBox.clone().applyMatrix4(matrix));
-                }
-            } else {
-                bounds.push(geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld));
-            }
-        });
-
-        entry.outMarkerCover = { bounds, time: now };
-        return bounds;
-    }
-
-    function segmentIntersectsCover(origin, target, bounds) {
-        let start = 0;
-        let end = 1;
-
-        for (const axis of ['x', 'y', 'z']) {
-            const delta = target[axis] - origin[axis];
-            const min = bounds.min[axis];
-            const max = bounds.max[axis];
-            if (Math.abs(delta) < 1e-8) {
-                if (origin[axis] < min || origin[axis] > max) return false;
-                continue;
-            }
-
-            const a = (min - origin[axis]) / delta;
-            const b = (max - origin[axis]) / delta;
-            start = Math.max(start, Math.min(a, b));
-            end = Math.min(end, Math.max(a, b));
-            if (start > end) return false;
-        }
-
-        return true;
-    }
-
-    function canShowOutMarker(entry, record, camera, now) {
-        const player = record.character;
-        if ((player.rigged?.object?.visible ?? player.root?.visible) !== true) return false;
-
-        const bounds = getOutMarkerCoverBounds(entry, player.deps.scene, now);
-        if (bounds.length === 0) return false;
-
-        const matrix = camera.matrixWorld.elements;
-        const origin = { x: matrix[12], y: matrix[13], z: matrix[14] };
-        const projectedPoint = camera.position.clone();
-        const spheres = record.spheres;
-
-        for (const offset of [0, 4, 8]) {
-            const target = { x: spheres[offset], y: spheres[offset + 1], z: spheres[offset + 2] };
-            if (!Number.isFinite(target.x + target.y + target.z) || !(spheres[offset + 3] > 0)) continue;
-
-            projectedPoint.set(target.x, target.y, target.z).project(camera);
-            if (Math.abs(projectedPoint.x) <= 1 && Math.abs(projectedPoint.y) <= 1 &&
-                Math.abs(projectedPoint.z) <= 1 &&
-                !bounds.some(cover => segmentIntersectsCover(origin, target, cover))) return true;
-        }
-        return false;
-    }
-
     function drawPlayerOverlay(entry, renderer, camera) {
         const now = performance.now();
         const local = entry.local;
@@ -1907,15 +1825,15 @@ ${output}`);
                 continue;
             }
 
+            if (!record.alive) continue;
+
             const playerIsBlue = Number(player.team) === 1;
             const isTeammate = playerIsBlue === localIsBlue;
-            const outEnemy = !isTeammate && record.out;
 
-            if (record.alive) {
-                if (isTeammate) teamRemaining++;
-                else enemyRemaining++;
-            } else if (!outEnemy) {
-                continue;
+            if (isTeammate) {
+                teamRemaining++;
+            } else {
+                enemyRemaining++;
             }
 
             if (player.isLocal || !record.spheres) continue;
@@ -1925,17 +1843,11 @@ ${output}`);
             const botName = showName ? matchTelemetry.getBotName(record.slot) : null;
             const name = showName && (botName || jerseyNamesByCanvas.get(player.rigged?.atlas?.image));
 
-            if (!showBox && !name && !(outEnemy && showName)) continue;
+            if (!showBox && !name) continue;
             if (!projectPlayerBounds(record.spheres, camera)) continue;
-            if (outEnemy && !canShowOutMarker(entry, record, camera, now)) continue;
 
-            if (showBox) drawPlayerBox(outEnemy ? settings.outEnemyBoxColor : getTeamOverlayColor(playerIsBlue));
-            if (outEnemy) {
-                const label = name ? `${name} · OUT` : 'OUT';
-                drawPlayerName(label, botName !== null);
-            } else if (name) {
-                drawPlayerName(name, botName !== null);
-            }
+            if (showBox) drawPlayerBox(getTeamOverlayColor(playerIsBlue));
+            if (name) drawPlayerName(name, botName !== null);
         }
 
         if (overlayCanvas.style.visibility !== 'visible') overlayCanvas.style.visibility = 'visible';
@@ -1953,7 +1865,7 @@ ${output}`);
 
         if (settings.enemyCounter) {
             labels.push({
-                text: `Live enemies tracked: ${enemyRemaining}`,
+                text: `Enemies remaining: ${enemyRemaining}`,
                 color: getTeamOverlayColor(!localIsBlue)
             });
         }

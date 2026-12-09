@@ -44,7 +44,7 @@
 
         // Settings
         showAnalytics: true,
-        menuShortcut: 'key:Insert'
+        menuShortcut: 'key:Ctrl+F10'
     };
 
     const settings = { ...HUD_DEFAULTS };

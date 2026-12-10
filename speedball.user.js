@@ -234,7 +234,7 @@
                 #menu-backdrop {
                     position: fixed;
                     inset: 0;
-                    background: rgba(0, 0, 0, 0.95);
+                    background: rgba(0, 0, 0, 0.35);
                 }
                 #menu-backdrop[hidden] { display: none; }
                 #menu-button:hover { border-color: var(--theme-gold); }

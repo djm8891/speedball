@@ -26,11 +26,10 @@
     const HUD_DEFAULTS = {
         // Aim
         aimPreview: false,
-        impactDotColor: '#ff0000',
+        playerTrajectories: false,
+        impactDotColor: '#ffffff',
         impactDotSize: 6,
-        impactDotTransparency: 0,
-        trajectoryArcColor: '#ffff00',
-        trajectoryArcTransparency: 0,
+        trajectoryArcColor: '#ffffff',
 
         // ESP
         enemyBoxes: true,
@@ -92,7 +91,7 @@
             if (key === 'position' && !(value >= 0 && value <= 90)) continue;
             if (key === 'thickness' && !(value >= 1 && value <= 8)) continue;
             if (key === 'nameSize' && !(Number.isInteger(value) && value >= 10 && value <= 32)) continue;
-            if (key.endsWith('Transparency') && !(Number.isInteger(value) && value >= 0 && value <= 100)) continue;
+            if (key === 'modelTintTransparency' && !(Number.isInteger(value) && value >= 0 && value <= 100)) continue;
             if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_VERTICAL_FOV && value <= MAX_VERTICAL_FOV)) continue;
             if (key === 'impactDotSize' && !(Number.isInteger(value) && value >= 2 && value <= 24)) continue;
             if (key === 'menuShortcut' && !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
@@ -491,6 +490,10 @@
                         <input type="checkbox" name="aimPreview" aria-labelledby="aimPreview-label">
                     </div>
                     <div class="setting-row">
+                        <span id="playerTrajectories-label">Player Trajectories</span>
+                        <input type="checkbox" name="playerTrajectories" aria-labelledby="playerTrajectories-label">
+                    </div>
+                    <div class="setting-row">
                         <span id="impactDotColor-label">Impact Dot Color</span>
                         <input type="color" name="impactDotColor" aria-labelledby="impactDotColor-label">
                     </div>
@@ -500,18 +503,8 @@
                         <span class="range-value" aria-hidden="true"></span>
                     </div>
                     <div class="setting-row">
-                        <span id="impactDotTransparency-label">Dot Transparency</span>
-                        <input type="range" name="impactDotTransparency" aria-labelledby="impactDotTransparency-label" min="0" max="100">
-                        <span class="range-value" aria-hidden="true"></span>
-                    </div>
-                    <div class="setting-row">
                         <span id="trajectoryArcColor-label">Arc Color</span>
                         <input type="color" name="trajectoryArcColor" aria-labelledby="trajectoryArcColor-label">
-                    </div>
-                    <div class="setting-row">
-                        <span id="trajectoryArcTransparency-label">Arc Transparency</span>
-                        <input type="range" name="trajectoryArcTransparency" aria-labelledby="trajectoryArcTransparency-label" min="0" max="100">
-                        <span class="range-value" aria-hidden="true"></span>
                     </div>
                 </div>
 
@@ -846,9 +839,8 @@
         });
 
         function showRangeValue(input) {
-            const suffix = { position: '%', nameSize: ' px', fov: '°', impactDotSize: ' px' };
-            const unit = input.name.endsWith('Transparency') ? '%' : (suffix[input.name] ?? '');
-            const display = input.value + unit;
+            const suffix = { position: '%', nameSize: ' px', fov: '°', impactDotSize: ' px', modelTintTransparency: '%' };
+            const display = input.value + (suffix[input.name] ?? '');
             input.nextElementSibling.textContent = display;
             input.setAttribute('aria-valuetext', display);
         }
@@ -918,7 +910,7 @@
             }
         });
         analytics.sync();
-        if (settings.aimPreview) loadImpactDotRuntime();
+        if (settings.aimPreview || settings.playerTrajectories) loadImpactDotRuntime();
 
         for (const input of controls) {
             const key = input.name;
@@ -940,7 +932,7 @@
                     analytics.sync();
                     keepOnScreen();
                 }
-                if (key === 'aimPreview' && settings.aimPreview) loadImpactDotRuntime();
+                if ((key === 'aimPreview' || key === 'playerTrajectories') && input.checked) loadImpactDotRuntime();
                 if (['modelTint', 'selfChams', 'redModelColor', 'blueModelColor', 'modelTintTransparency'].includes(key)) {
                     refreshChamColors();
                 }
@@ -1659,12 +1651,10 @@ if (sblModelTintStrength < 1.0) {
         record.alive = state.alive === 1 || state.alive === true;
         record.time = performance.now();
 
-        if (character.isLocal) {
-            entry.local = record;
-            if (settings.aimPreview) {
-                record.impactPose = pose;
-                record.impactState = state;
-            }
+        if (character.isLocal) entry.local = record;
+        if (character.isLocal ? settings.aimPreview : settings.playerTrajectories) {
+            record.impactPose = pose;
+            record.impactState = state;
         }
 
         attachPlayerChamTint(character);
@@ -1935,7 +1925,8 @@ if (sblModelTintStrength < 1.0) {
 
             cameraPrototype.aimRay = function (field, targets, targetCount) {
                 const result = Reflect.apply(nativeAimRay, this, arguments);
-                if (settings.aimPreview && this.cam?.isPerspectiveCamera && typeof field?.segHit === 'function') {
+                if ((settings.aimPreview || settings.playerTrajectories) &&
+                    this.cam?.isPerspectiveCamera && typeof field?.segHit === 'function') {
                     impactAimByCamera.set(this.cam, { field, targets, targetCount });
                 }
                 return result;
@@ -2015,14 +2006,11 @@ if (sblModelTintStrength < 1.0) {
         const firstShotMultiplier = state.pullGap + runtime.stepSeconds >= 0.6 ? modifiers.first : 1;
         const speed = runtime.ball.ballSpeed * modifiers.speed * firstShotMultiplier *
             (state.chop > 0 ? runtime.chopSpeed : 1);
-        const preview = {
-            id: 0, life: 0, alive: true, bounces: 0,
-            x: origin.x, y: origin.y, z: origin.z,
-            vx: direction.x * speed + state.vx,
-            vy: direction.y * speed,
-            vz: direction.z * speed + state.vz
+        const velocity = {
+            x: direction.x * speed + state.vx,
+            y: direction.y * speed,
+            z: direction.z * speed + state.vz
         };
-        if (!Number.isFinite(preview.x + preview.y + preview.z + preview.vx + preview.vy + preview.vz)) return null;
 
         // Use only the current aim candidates supplied by the game for the preview.
         const eye = camera.matrixWorld.elements;
@@ -2030,6 +2018,17 @@ if (sblModelTintStrength < 1.0) {
             targets && Number.isInteger(targetCount) && targetCount > 0
             ? makeVisiblePlayerCollision(targets, Math.min(targetCount, targets.length), eye, field)
             : null;
+        return simulateTrajectory(origin, velocity, eye, field, runtime, playerCollision);
+    }
+
+    function simulateTrajectory(origin, velocity, eye, field, runtime, playerCollision = null) {
+        const preview = {
+            id: 0, life: 0, alive: true, bounces: 0,
+            x: origin.x, y: origin.y, z: origin.z,
+            vx: velocity.x, vy: velocity.y, vz: velocity.z
+        };
+        if (!Number.isFinite(preview.x + preview.y + preview.z + preview.vx + preview.vy + preview.vz)) return null;
+
         const impact = {};
         const trajectory = [origin];
         const maxSteps = Math.ceil(runtime.ball.maxBallLife / runtime.stepSeconds);
@@ -2065,7 +2064,6 @@ if (sblModelTintStrength < 1.0) {
 
     function drawTrajectoryArc(trajectory, camera, screen) {
         overlayContext.save();
-        overlayContext.globalAlpha *= 1 - settings.trajectoryArcTransparency / 100;
         overlayContext.beginPath();
         let connect = false;
         for (const point of trajectory) {
@@ -2088,6 +2086,43 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.lineWidth = 1.5;
         overlayContext.stroke();
         overlayContext.restore();
+    }
+
+    function drawOtherPlayerTrajectory(record, camera, screen, field, now) {
+        const pose = record.impactPose;
+        const state = record.impactState;
+        const character = record.character;
+        if (character.visible === false || character.root?.visible === false || !pose?.muzzle || !pose.gunDir || !state) return;
+
+        const runtime = impactDotRuntime;
+        const eye = camera.matrixWorld.elements;
+        const origin = Number.isFinite(state.x) && Number.isFinite(state.z)
+            ? runtime.scaleMuzzle(field, state.x, state.z, pose.muzzle, {})
+            : pose.muzzle;
+        if (!Number.isFinite(origin.x + origin.y + origin.z) ||
+            !isPreviewPointVisible(origin, eye, field, 0)) {
+            record.trajectoryPreview = null;
+            return;
+        }
+
+        const previous = record.trajectoryPreview;
+        if (!previous || previous.field !== field || now - previous.time >= 1000 / 30) {
+            const direction = pose.gunDir;
+            const length = Math.hypot(direction.x, direction.y, direction.z);
+            if (!(length > 0 && Number.isFinite(length))) return;
+
+            // Use the rendered marker direction and stock speed for other players.
+            const speed = runtime.ball.ballSpeed / length;
+            const velocity = {
+                x: direction.x * speed + (Number.isFinite(state.vx) ? state.vx : 0),
+                y: direction.y * speed,
+                z: direction.z * speed + (Number.isFinite(state.vz) ? state.vz : 0)
+            };
+            record.trajectoryPreview = { field, time: now, result: simulateTrajectory(origin, velocity, eye, field, runtime) };
+        }
+
+        const result = record.trajectoryPreview.result;
+        if (result) drawTrajectoryArc(result.trajectory, camera, screen);
     }
 
     function drawImpactPreview(entry, local, camera, now) {
@@ -2113,14 +2148,11 @@ if (sblModelTintStrength < 1.0) {
         if (!result) return;
 
         const screen = camera.position.clone();
-        if (settings.trajectoryArcTransparency < 100) {
-            drawTrajectoryArc(result.trajectory, camera, screen);
-        }
-        if (settings.impactDotTransparency === 100 || !result.playerImpact ||
+        drawTrajectoryArc(result.trajectory, camera, screen);
+        if (!result.playerImpact ||
             !projectImpactPreviewPoint(result.playerImpact, camera, screen) || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return;
 
         overlayContext.save();
-        overlayContext.globalAlpha *= 1 - settings.impactDotTransparency / 100;
         overlayContext.beginPath();
         overlayContext.arc((screen.x + 1) * width / 2, (1 - screen.y) * height / 2, settings.impactDotSize / 2, 0, Math.PI * 2);
         overlayContext.fillStyle = settings.impactDotColor;
@@ -2136,7 +2168,7 @@ if (sblModelTintStrength < 1.0) {
         const local = entry.local;
         const counterEnabled = settings.enemyCounter || settings.teamCounter;
         const overlayEnabled = settings.enemyBoxes || settings.enemyNames ||
-            settings.teamBoxes || settings.teamNames || counterEnabled || settings.aimPreview;
+            settings.teamBoxes || settings.teamNames || counterEnabled || settings.aimPreview || settings.playerTrajectories;
 
         if (
             !overlayEnabled ||
@@ -2157,6 +2189,10 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.clearRect(0, 0, width, height);
 
         const localIsBlue = Number(local.character.team) === 1;
+        const trajectoryField = settings.playerTrajectories && impactDotRuntime
+            ? impactAimByCamera.get(camera)?.field
+            : null;
+        const trajectoryScreen = trajectoryField ? camera.position.clone() : null;
         let teamRemaining = 0;
         let enemyRemaining = 0;
 
@@ -2180,6 +2216,8 @@ if (sblModelTintStrength < 1.0) {
             }
 
             if (player.isLocal || !record.spheres) continue;
+
+            if (trajectoryField) drawOtherPlayerTrajectory(record, camera, trajectoryScreen, trajectoryField, now);
 
             const showBox = isTeammate ? settings.teamBoxes : settings.enemyBoxes;
             const showName = isTeammate ? settings.teamNames : settings.enemyNames;

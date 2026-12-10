@@ -2,6 +2,7 @@
     'use strict';
 
     const PLAYER_RECORD_EXPIRY_MS = 250;
+    const PLAYER_FREE_STANCE = 0;
     const PLAYER_OUT_STANCE = 6;
     const BOUNCE_STATUS = { NONE: 0, METER: 1, CHECK: 2 };
     const MAX_OVERLAY_PIXEL_RATIO = 2;
@@ -1669,7 +1670,11 @@ if (sblModelTintStrength < 1.0) {
         record.time = performance.now();
         updateCounterPlayer(entry, state, Number(character.team) === 1);
 
-        if (character.isLocal) entry.local = record;
+        if (character.isLocal) {
+            entry.local = record;
+            record.previewReadyStance = record.alive && (Boolean(state.sprint) ||
+                (record.previewReadyStance && state.st === PLAYER_FREE_STANCE && state.carry > 0.35));
+        }
         if (character.isLocal ? settings.aimPreview : hasPlayerTrajectories()) {
             record.impactPose = pose;
             record.impactState = state;
@@ -2049,11 +2054,14 @@ if (sblModelTintStrength < 1.0) {
         const state = local.impactState;
         if (!pose?.muzzle || !pose.gunDir || !pose.head || !state || state.frozen || state.bnc) return null;
 
-        const origin = runtime.scaleMuzzle(field, state.x, state.z, pose.muzzle, {});
+        // The native pose keeps a separate aimed muzzle before applying the sprint carry pose.
+        const previewReadyStance = local.previewReadyStance;
+        const muzzle = previewReadyStance ? (pose.aimedMuzzle ?? pose.muzzle) : pose.muzzle;
+        const origin = runtime.scaleMuzzle(field, state.x, state.z, muzzle, {});
         const pocket = pose.pocket;
-        if (pocket && field.segHit(pocket.x, pocket.y, pocket.z, pose.muzzle.x, pose.muzzle.y, pose.muzzle.z)) return null;
+        if (pocket && field.segHit(pocket.x, pocket.y, pocket.z, muzzle.x, muzzle.y, muzzle.z)) return null;
 
-        const useMuzzleDirection = state.carry > 0.35 || runtime.isMuzzleOffAim(state, field, pose);
+        const useMuzzleDirection = !previewReadyStance && (state.carry > 0.35 || runtime.isMuzzleOffAim(state, field, pose));
         const pitchCosine = Math.cos(state.aimPitch);
         const direction = useMuzzleDirection ? pose.gunDir : {
             x: Math.sin(state.aimYaw) * pitchCosine,
@@ -2064,9 +2072,9 @@ if (sblModelTintStrength < 1.0) {
         const speed = runtime.ball.ballSpeed * modifiers.speed * firstShotMultiplier *
             (state.chop > 0 ? runtime.chopSpeed : 1);
         const velocity = {
-            x: direction.x * speed + state.vx,
+            x: direction.x * speed + (previewReadyStance ? 0 : state.vx),
             y: direction.y * speed,
-            z: direction.z * speed + state.vz
+            z: direction.z * speed + (previewReadyStance ? 0 : state.vz)
         };
 
         // Use only the current aim candidates supplied by the game for the preview.
@@ -2193,10 +2201,12 @@ if (sblModelTintStrength < 1.0) {
         // Sample the trajectory at up to 30 Hz, then project it with the current camera every frame.
         const previous = entry.impactPreview;
         if (!previous || previous.field !== aim.field || previous.modifiers !== modifiers ||
+            previous.previewReadyStance !== local.previewReadyStance ||
             now - previous.time >= 1000 / 30) {
             entry.impactPreview = {
                 field: aim.field,
                 modifiers,
+                previewReadyStance: local.previewReadyStance,
                 time: now,
                 result: predictImpact(local, camera, aim, modifiers, impactDotRuntime)
             };

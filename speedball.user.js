@@ -28,9 +28,9 @@
         aimPreview: false,
         enemyTrajectories: false,
         teamTrajectories: false,
-        impactDotColor: '#ffffff',
+        impactDotColor: '#ff0000',
         impactDotSize: 6,
-        trajectoryArcColor: '#ffffff',
+        trajectoryArcColor: '#ffff00',
 
         // ESP
         enemyBoxes: true,

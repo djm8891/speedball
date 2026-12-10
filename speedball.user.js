@@ -36,6 +36,8 @@
         impactDotSize: 6,
         trajectoryArcColor: '#ffff00',
         trajectoryArcWidth: 1.5,
+        trajectoryEndCrosshair: true,
+        trajectoryEndCrosshairSize: 16,
 
         // ESP
         enemyBoxes: true,
@@ -107,6 +109,7 @@
             if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_VERTICAL_FOV && value <= MAX_VERTICAL_FOV)) continue;
             if (key === 'impactDotSize' && !(Number.isInteger(value) && value >= 2 && value <= 24)) continue;
             if (key === 'trajectoryArcWidth' && !(Number.isInteger(value * 2) && value >= 0.5 && value <= 8)) continue;
+            if (key === 'trajectoryEndCrosshairSize' && !(Number.isInteger(value) && value >= 8 && value <= 36)) continue;
             if ((key === 'menuShortcut' || key === 'panicShortcut') &&
                 !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
 
@@ -533,6 +536,15 @@
                         <input type="range" name="trajectoryArcWidth" aria-labelledby="trajectoryArcWidth-label" min="0.5" max="8" step="0.5">
                         <span class="range-value" aria-hidden="true"></span>
                     </div>
+                    <div class="setting-row">
+                        <span id="trajectoryEndCrosshair-label">End Crosshair</span>
+                        <input type="checkbox" name="trajectoryEndCrosshair" aria-labelledby="trajectoryEndCrosshair-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="trajectoryEndCrosshairSize-label">Crosshair Size</span>
+                        <input type="range" name="trajectoryEndCrosshairSize" aria-labelledby="trajectoryEndCrosshairSize-label" min="8" max="36">
+                        <span class="range-value" aria-hidden="true"></span>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="boxes-panel" aria-labelledby="boxes-tab" hidden>
@@ -891,7 +903,7 @@
         function showRangeValue(input) {
             const suffix = {
                 position: '%', nameSize: ' px', fov: '°', impactDotSize: ' px',
-                trajectoryArcWidth: ' px', modelTintTransparency: '%'
+                trajectoryArcWidth: ' px', trajectoryEndCrosshairSize: ' px', modelTintTransparency: '%'
             };
             const display = input.value + (suffix[input.name] ?? '');
             input.nextElementSibling.textContent = display;
@@ -2300,6 +2312,30 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.restore();
     }
 
+    function drawTrajectoryEndCrosshair(x, y, impactRadius) {
+        const gap = impactRadius ? impactRadius + 2 : 2;
+        const reach = Math.max(settings.trajectoryEndCrosshairSize / 2, gap + 2);
+
+        overlayContext.save();
+        overlayContext.lineCap = 'butt';
+        overlayContext.beginPath();
+        overlayContext.moveTo(x - reach, y);
+        overlayContext.lineTo(x - gap, y);
+        overlayContext.moveTo(x + gap, y);
+        overlayContext.lineTo(x + reach, y);
+        overlayContext.moveTo(x, y - reach);
+        overlayContext.lineTo(x, y - gap);
+        overlayContext.moveTo(x, y + gap);
+        overlayContext.lineTo(x, y + reach);
+        overlayContext.strokeStyle = '#171717';
+        overlayContext.lineWidth = 3.5;
+        overlayContext.stroke();
+        overlayContext.strokeStyle = settings.trajectoryArcColor;
+        overlayContext.lineWidth = 1.5;
+        overlayContext.stroke();
+        overlayContext.restore();
+    }
+
     function drawOtherPlayerTrajectory(record, camera, screen, field, now) {
         const pose = record.impactPose;
         const state = record.impactState;
@@ -2363,12 +2399,18 @@ if (sblModelTintStrength < 1.0) {
 
         const screen = camera.position.clone();
         drawTrajectoryArc(result.trajectory, camera, screen);
-        if (!result.playerImpact ||
-            !projectImpactPreviewPoint(result.playerImpact, camera, screen) || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return;
+        const endPoint = result.playerImpact ?? (settings.trajectoryEndCrosshair ? result.trajectory.findLast(Boolean) : null);
+        if (!endPoint || !projectImpactPreviewPoint(endPoint, camera, screen) || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return;
+
+        const x = (screen.x + 1) * width / 2;
+        const y = (1 - screen.y) * height / 2;
+        const impactRadius = result.playerImpact ? settings.impactDotSize / 2 : 0;
+        if (settings.trajectoryEndCrosshair) drawTrajectoryEndCrosshair(x, y, impactRadius);
+        if (!result.playerImpact) return;
 
         overlayContext.save();
         overlayContext.beginPath();
-        overlayContext.arc((screen.x + 1) * width / 2, (1 - screen.y) * height / 2, settings.impactDotSize / 2, 0, Math.PI * 2);
+        overlayContext.arc(x, y, impactRadius, 0, Math.PI * 2);
         overlayContext.fillStyle = settings.impactDotColor;
         overlayContext.strokeStyle = '#171717';
         overlayContext.lineWidth = 2;

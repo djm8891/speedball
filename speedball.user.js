@@ -25,7 +25,7 @@
 
     const HUD_DEFAULTS = {
         // Aim
-        aimPreview: true,
+        aimPreview: false,
         impactDotColor: '#ff0000',
         impactDotSize: 6,
         impactDotTransparency: 0,

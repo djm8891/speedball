@@ -22,6 +22,7 @@
     };
     let impactDotRuntime = null;
     let impactDotRuntimeRequested = false;
+    let panicModeActive = false;
     const matchTelemetry = observeMatchTelemetry();
 
     hookJerseyNameRendering();
@@ -68,13 +69,18 @@
 
         // Settings
         showAnalytics: true,
-        menuShortcut: 'key:Ctrl+F10'
+        menuShortcut: 'key:Ctrl+F8',
+        panicShortcut: 'key:Ctrl+F10'
     };
 
     const settings = { ...HUD_DEFAULTS };
 
     try {
         const saved = JSON.parse(localStorage.getItem(HUD_SETTINGS_STORAGE_KEY)) || {};
+        const savedMenuShortcut = saved.menuShortcut ?? (saved.menuHotkey === 'key:Insert' ? undefined : saved.menuHotkey);
+        const menuShortcut = saved.panicShortcut === undefined && savedMenuShortcut === 'key:Ctrl+F10'
+            ? HUD_DEFAULTS.menuShortcut
+            : savedMenuShortcut;
         const legacy = {
             aimPreview: saved.impactDot === true || saved.trajectoryArc === true,
             enemyTrajectories: saved.playerTrajectories,
@@ -84,12 +90,11 @@
             teamBoxes: saved.boxes !== false && saved.showTeam !== false,
             teamNames: saved.showNames !== false && (saved.showTeamNames ?? saved.showTeam) !== false,
             enemyCounter: saved.counter,
-            teamCounter: saved.counter,
-            menuShortcut: saved.menuHotkey === 'key:Insert' ? undefined : saved.menuHotkey
+            teamCounter: saved.counter
         };
 
         for (const key of Object.keys(HUD_DEFAULTS)) {
-            const value = saved[key] ?? legacy[key];
+            const value = key === 'menuShortcut' ? menuShortcut : (saved[key] ?? legacy[key]);
 
             if (typeof value !== typeof HUD_DEFAULTS[key]) continue;
             if (key === 'style' && !['full', 'corners', 'filled'].includes(value)) continue;
@@ -102,11 +107,16 @@
             if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_VERTICAL_FOV && value <= MAX_VERTICAL_FOV)) continue;
             if (key === 'impactDotSize' && !(Number.isInteger(value) && value >= 2 && value <= 24)) continue;
             if (key === 'trajectoryArcWidth' && !(Number.isInteger(value * 2) && value >= 0.5 && value <= 8)) continue;
-            if (key === 'menuShortcut' && !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
+            if ((key === 'menuShortcut' || key === 'panicShortcut') &&
+                !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
 
             settings[key] = key === 'position' ? Math.max(1, value) : value;
         }
     } catch {}
+
+    if (settings.panicShortcut === settings.menuShortcut) {
+        settings.panicShortcut = settings.menuShortcut === HUD_DEFAULTS.panicShortcut ? 'key:Ctrl+F7' : HUD_DEFAULTS.panicShortcut;
+    }
 
     function hookJerseyNameRendering() {
         const context = CanvasRenderingContext2D.prototype;
@@ -433,14 +443,14 @@
                     gap: 8px;
                     padding: 7px 0;
                 }
-                #bind-hotkey {
+                .hotkey-row button {
                     padding: 5px 8px;
                     color: var(--theme-gold);
                     background: var(--theme-field);
                     border-color: var(--theme-edge);
                     overflow-wrap: anywhere;
                 }
-                #bind-hotkey:hover, #bind-hotkey[aria-pressed="true"] {
+                .hotkey-row button:hover, .hotkey-row button[aria-pressed="true"] {
                     border-color: var(--theme-gold);
                 }
                 #hotkey-status { color: var(--theme-muted); font-size: 12px; }
@@ -466,7 +476,7 @@
                     <small>ESP Plus v2.0</small>
                 </span>
                 <span class="hud-action" aria-hidden="true">
-                    <kbd id="menu-hotkey">Ctrl+F10</kbd><span class="hud-chevron"></span>
+                    <kbd id="menu-hotkey">Ctrl+F8</kbd><span class="hud-chevron"></span>
                 </span>
                 <span id="analytics-strip" hidden aria-hidden="true">
                     <span class="analytics-item"><small>FPS</small><strong id="analytics-fps">—</strong></span>
@@ -638,7 +648,12 @@
                     <div class="hotkey-row">
                         <span id="hotkey-label">Menu Hotkey</span>
                         <button type="button" id="bind-hotkey" aria-pressed="false"
-                            aria-labelledby="hotkey-label bind-hotkey">Ctrl+F10</button>
+                            aria-labelledby="hotkey-label bind-hotkey">Ctrl+F8</button>
+                    </div>
+                    <div class="hotkey-row">
+                        <span id="panic-hotkey-label">Panic Mode</span>
+                        <button type="button" id="bind-panic-hotkey" aria-pressed="false"
+                            aria-labelledby="panic-hotkey-label bind-panic-hotkey">Ctrl+F10</button>
                     </div>
                     <div id="hotkey-status" role="status"></div>
                     <footer>
@@ -655,14 +670,17 @@
         const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
         const controls = root.querySelectorAll('input, select');
         const configStatus = root.getElementById('config-status');
-        const hotkeyButton = root.getElementById('bind-hotkey');
+        const shortcutButtons = {
+            menuShortcut: root.getElementById('bind-hotkey'),
+            panicShortcut: root.getElementById('bind-panic-hotkey')
+        };
         const hotkeyBadge = root.getElementById('menu-hotkey');
         const hotkeyStatus = root.getElementById('hotkey-status');
         const backdrop = root.getElementById('menu-backdrop');
         const capturedMouseButtons = new Set();
         const capturedKeys = new Set();
 
-        let bindingHotkey = false;
+        let bindingHotkey = null;
         let pendingModifier = null;
         let focusedBeforeMenu = null;
         let pointerBeforeMenu = null;
@@ -752,10 +770,10 @@
                 return;
             }
 
-            bindingHotkey = false;
+            bindingHotkey = null;
             pendingModifier = null;
             hotkeyStatus.textContent = '';
-            syncHotkey();
+            syncHotkeys();
 
             const previousFocus = focusedBeforeMenu;
             const previousPointer = pointerBeforeMenu;
@@ -784,7 +802,22 @@
         }
 
         function toggle() {
-            setMenuOpen(panel.hidden);
+            if (!panicModeActive) setMenuOpen(panel.hidden);
+        }
+
+        function togglePanicMode() {
+            panicModeActive = !panicModeActive;
+            if (panicModeActive) {
+                if (!panel.hidden) setMenuOpen(false);
+                host.style.display = 'none';
+                hidePlayerOverlay();
+                if (activeOverlayScene) applyVerticalFovOverride(activeOverlayScene, activeOverlayScene.camera);
+            } else {
+                host.style.display = '';
+                keepOnScreen();
+            }
+            refreshChamColors();
+            analytics.sync();
         }
 
         document.addEventListener('pointerlockchange', event => {
@@ -881,8 +914,7 @@
             } catch {}
         }
 
-        function hotkeyLabel() {
-            const binding = settings.menuShortcut;
+        function hotkeyLabel(binding) {
             if (binding.startsWith('mouse:')) {
                 const index = Number(binding.slice(6));
                 const labels = ['Left Click', 'Middle Click', 'Right Click', 'Mouse Back', 'Mouse Forward'];
@@ -893,32 +925,43 @@
             return code === ' ' ? 'Space' : code.replace(/(^|\+)(?:Key|Digit)([A-Z0-9])$/, '$1$2');
         }
 
-        function syncHotkey() {
-            const label = hotkeyLabel();
-            hotkeyBadge.textContent = label;
-            hotkeyButton.textContent = bindingHotkey ? 'Cancel' : label;
-            hotkeyButton.setAttribute('aria-pressed', String(bindingHotkey));
+        function syncHotkeys() {
+            hotkeyBadge.textContent = hotkeyLabel(settings.menuShortcut);
+            for (const [key, shortcutButton] of Object.entries(shortcutButtons)) {
+                const isBinding = bindingHotkey === key;
+                shortcutButton.textContent = isBinding ? 'Cancel' : hotkeyLabel(settings[key]);
+                shortcutButton.setAttribute('aria-pressed', String(isBinding));
+            }
         }
 
         function finishHotkeyBinding(binding) {
-            bindingHotkey = false;
             pendingModifier = null;
-            settings.menuShortcut = binding;
+            const otherKey = bindingHotkey === 'menuShortcut' ? 'panicShortcut' : 'menuShortcut';
+            if (settings[otherKey] === binding) {
+                hotkeyStatus.textContent = 'That shortcut is in use. Press a different key or mouse button.';
+                keepOnScreen();
+                return;
+            }
+
+            settings[bindingHotkey] = binding;
+            bindingHotkey = null;
             hotkeyStatus.textContent = '';
-            syncHotkey();
+            syncHotkeys();
             saveSettings();
             keepOnScreen();
         }
 
-        hotkeyButton.addEventListener('click', () => {
-            bindingHotkey = !bindingHotkey;
-            pendingModifier = null;
-            hotkeyStatus.textContent = bindingHotkey ? 'Press a key, key combination, or mouse button.' : '';
-            syncHotkey();
-            keepOnScreen();
-        });
+        for (const [key, shortcutButton] of Object.entries(shortcutButtons)) {
+            shortcutButton.addEventListener('click', () => {
+                bindingHotkey = bindingHotkey === key ? null : key;
+                pendingModifier = null;
+                hotkeyStatus.textContent = bindingHotkey ? 'Press a key, key combination, or mouse button.' : '';
+                syncHotkeys();
+                keepOnScreen();
+            });
+        }
 
-        syncHotkey();
+        syncHotkeys();
 
         const analytics = createHudAnalytics(root, button => {
             nativeStatsClickTarget = button;
@@ -974,10 +1017,10 @@
             controls.forEach(syncControl);
             analytics.sync();
             refreshChamColors();
-            bindingHotkey = false;
+            bindingHotkey = null;
             pendingModifier = null;
             hotkeyStatus.textContent = '';
-            syncHotkey();
+            syncHotkeys();
             configStatus.textContent = 'Defaults restored.';
             keepOnScreen();
         });
@@ -1013,6 +1056,11 @@
             return `key:${parts.join('+')}`;
         }
 
+        function hotkeyAction(binding, allowMenu = true) {
+            if (settings.panicShortcut === binding) return togglePanicMode;
+            return allowMenu && !panicModeActive && settings.menuShortcut === binding ? toggle : null;
+        }
+
         function moveMenuFocus(event) {
             const focusable = [button, ...panel.querySelectorAll('button, input, select')]
                 .filter(element => element.tabIndex >= 0 && !element.disabled && element.getClientRects().length);
@@ -1045,10 +1093,11 @@
                 const target = event.composedPath()[0];
                 const editing = target?.isContentEditable || target?.matches?.('input, textarea, select');
 
-                if (settings.menuShortcut === binding && (!panel.hidden || !editing)) {
+                const action = hotkeyAction(binding, !panel.hidden || !editing);
+                if (action) {
                     capturedKeys.add(code);
                     consumeHotkeyEvent(event);
-                    toggle();
+                    action();
                     return;
                 }
             }
@@ -1082,17 +1131,18 @@
 
             const path = event.composedPath();
             const binding = `mouse:${event.button}`;
+            const action = !path.includes(host) && hotkeyAction(binding);
 
             if (bindingHotkey) {
-                if (path.includes(hotkeyButton) && event.button === 0) return;
+                if (event.button === 0 && Object.values(shortcutButtons).some(shortcutButton => path.includes(shortcutButton))) return;
 
                 capturedMouseButtons.add(event.button);
                 consumeHotkeyEvent(event);
                 finishHotkeyBinding(binding);
-            } else if (!path.includes(host) && settings.menuShortcut === binding) {
+            } else if (action) {
                 capturedMouseButtons.add(event.button);
                 consumeHotkeyEvent(event);
-                toggle();
+                action();
             } else if (!panel.hidden && !isHudInput(event)) {
                 capturedMouseButtons.add(event.button);
                 consumeHotkeyEvent(event);
@@ -1119,7 +1169,7 @@
         window.addEventListener('pointerdown', event => {
             if (event.pointerType === 'mouse') capturedMouseButtons.delete(event.button);
             const isMouseHotkey = event.pointerType === 'mouse' &&
-                settings.menuShortcut === `mouse:${event.button}` && !isHudInput(event);
+                hotkeyAction(`mouse:${event.button}`) && !isHudInput(event);
 
             if (isMouseHotkey || (!panel.hidden && !isHudInput(event))) {
                 // Let the corresponding mousedown reach the hotkey handler.
@@ -1359,9 +1409,10 @@
 
         return {
             sync() {
-                strip.hidden = !settings.showAnalytics;
+                const showAnalytics = settings.showAnalytics && !panicModeActive;
+                strip.hidden = !showAnalytics;
 
-                if (settings.showAnalytics) {
+                if (showAnalytics) {
                     matchTelemetry.onUpdate = updatePing;
                     updatePing(matchTelemetry.value);
                     if (animation === null) animation = requestAnimationFrame(sample);
@@ -1385,7 +1436,7 @@
     }
 
     function getChamTintStrength(isLocal) {
-        return settings.modelTint && (!isLocal || settings.selfChams)
+        return !panicModeActive && settings.modelTint && (!isLocal || settings.selfChams)
             ? (100 - settings.modelTintTransparency) / 100
             : 0;
     }
@@ -1481,7 +1532,7 @@ if (sblModelTintStrength < 1.0) {
 
         const isBlue = Number(character.team) === 1;
         const isLocal = Boolean(character.isLocal);
-        const tintPlayer = settings.modelTint && (!isLocal || settings.selfChams);
+        const tintPlayer = !panicModeActive && settings.modelTint && (!isLocal || settings.selfChams);
         if (tintPlayer) {
             attachChamShader(character.rigged?.body?.material, isBlue, isLocal);
             attachChamShader(character.bodyMat, isBlue, isLocal);
@@ -1585,7 +1636,7 @@ if (sblModelTintStrength < 1.0) {
     function applyVerticalFovOverride(entry, camera) {
         if (!camera.isPerspectiveCamera || !Number.isFinite(camera.fov)) return;
 
-        if (!settings.fovOverride) {
+        if (panicModeActive || !settings.fovOverride) {
             if (entry.appliedFov === null) return;
 
             if (camera.fov === entry.appliedFov && camera.fov !== entry.nativeFov) {
@@ -2280,6 +2331,11 @@ if (sblModelTintStrength < 1.0) {
     }
 
     function drawPlayerOverlay(entry, renderer, camera) {
+        if (panicModeActive) {
+            hidePlayerOverlay();
+            return;
+        }
+
         const now = performance.now();
         const local = entry.local;
         const counterEnabled = settings.enemyCounter || settings.teamCounter;

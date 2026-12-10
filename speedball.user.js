@@ -10,7 +10,7 @@
     const chamUniformsByMaterial = new Map();
     const chamGearVariants = new WeakMap();
     const chamGearSourceByVariant = new WeakMap();
-    const impactFieldByCamera = new WeakMap();
+    const impactAimByCamera = new WeakMap();
     // Asset hashes and exports verified against the captured and current builds.
     const IMPACT_DOT_BUILDS = {
         '/assets/index-C4g25ZRV.js': { camera: 'd2', ball: 'aU', step: 'bc', hit: 'cm', chop: 'eo', offAim: 'er' },
@@ -33,7 +33,6 @@
         style: 'full',
         thickness: 2,
 
-        // Colors
         redteam: '#ffff00',
         blueteam: '#00ffff',
         botNameColor: '#ff69b4',
@@ -54,7 +53,13 @@
         // Camera
         fovOverride: false,
         fov: 70,
+
+        // Aim
         impactDot: false,
+        impactDotColor: '#ffffff',
+        impactDotSize: 6,
+        trajectoryArc: false,
+        playerImpacts: true,
 
         // Settings
         showAnalytics: true,
@@ -80,13 +85,14 @@
 
             if (typeof value !== typeof HUD_DEFAULTS[key]) continue;
             if (key === 'style' && !['full', 'corners', 'filled'].includes(value)) continue;
-            if (['redteam', 'blueteam', 'botNameColor', 'playerNameColor', 'redModelColor', 'blueModelColor'].includes(key) &&
+            if (typeof HUD_DEFAULTS[key] === 'string' && HUD_DEFAULTS[key].startsWith('#') &&
                 !/^#[0-9a-f]{6}$/i.test(value)) continue;
             if (key === 'position' && !(value >= 0 && value <= 90)) continue;
             if (key === 'thickness' && !(value >= 1 && value <= 8)) continue;
             if (key === 'nameSize' && !(Number.isInteger(value) && value >= 10 && value <= 32)) continue;
             if (key === 'modelTintTransparency' && !(Number.isInteger(value) && value >= 0 && value <= 100)) continue;
             if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_VERTICAL_FOV && value <= MAX_VERTICAL_FOV)) continue;
+            if (key === 'impactDotSize' && !(Number.isInteger(value) && value >= 2 && value <= 24)) continue;
             if (key === 'menuShortcut' && !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
 
             settings[key] = key === 'position' ? Math.max(1, value) : value;
@@ -465,14 +471,14 @@
                 <div role="tablist" aria-label="Settings tabs">
                     <button type="button" role="tab" id="boxes-tab"
                         aria-controls="boxes-panel" aria-selected="true">ESP</button>
-                    <button type="button" role="tab" id="colors-tab" tabindex="-1"
-                        aria-controls="colors-panel" aria-selected="false">Colors</button>
                     <button type="button" role="tab" id="chams-tab" tabindex="-1"
                         aria-controls="chams-panel" aria-selected="false">Chams</button>
                     <button type="button" role="tab" id="counter-tab" tabindex="-1"
                         aria-controls="counter-panel" aria-selected="false">Counter</button>
                     <button type="button" role="tab" id="camera-tab" tabindex="-1"
                         aria-controls="camera-panel" aria-selected="false">Camera</button>
+                    <button type="button" role="tab" id="aim-tab" tabindex="-1"
+                        aria-controls="aim-panel" aria-selected="false">Aim</button>
                     <button type="button" role="tab" id="settings-tab" tabindex="-1"
                         aria-controls="settings-panel" aria-selected="false">Settings</button>
                 </div>
@@ -512,9 +518,6 @@
                         <input type="range" name="thickness" aria-labelledby="thickness-label" min="1" max="8">
                         <span class="range-value" aria-hidden="true"></span>
                     </div>
-                </div>
-
-                <div role="tabpanel" id="colors-panel" aria-labelledby="colors-tab" hidden>
                     <div class="setting-row">
                         <span id="redteam-label">Red Team Color</span>
                         <input type="color" name="redteam" aria-labelledby="redteam-label">
@@ -583,9 +586,29 @@
                         <input type="range" name="fov" aria-labelledby="fov-label" min="${MIN_VERTICAL_FOV}" max="${MAX_VERTICAL_FOV}">
                         <span class="range-value" aria-hidden="true"></span>
                     </div>
+                </div>
+
+                <div role="tabpanel" id="aim-panel" aria-labelledby="aim-tab" hidden>
                     <div class="setting-row">
                         <span id="impactDot-label">Impact Dot</span>
                         <input type="checkbox" name="impactDot" aria-labelledby="impactDot-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="impactDotColor-label">Impact Dot Color</span>
+                        <input type="color" name="impactDotColor" aria-labelledby="impactDotColor-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="impactDotSize-label">Impact Dot Size</span>
+                        <input type="range" name="impactDotSize" aria-labelledby="impactDotSize-label" min="2" max="24">
+                        <span class="range-value" aria-hidden="true"></span>
+                    </div>
+                    <div class="setting-row">
+                        <span id="trajectoryArc-label">Trajectory Arc</span>
+                        <input type="checkbox" name="trajectoryArc" aria-labelledby="trajectoryArc-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="playerImpacts-label">Player Impacts</span>
+                        <input type="checkbox" name="playerImpacts" aria-labelledby="playerImpacts-label">
                     </div>
                 </div>
 
@@ -815,7 +838,7 @@
         });
 
         function showRangeValue(input) {
-            const suffix = { position: '%', nameSize: ' px', fov: '°', modelTintTransparency: '%' };
+            const suffix = { position: '%', nameSize: ' px', fov: '°', modelTintTransparency: '%', impactDotSize: ' px' };
             const display = input.value + (suffix[input.name] ?? '');
             input.nextElementSibling.textContent = display;
             input.setAttribute('aria-valuetext', display);
@@ -886,7 +909,7 @@
             }
         });
         analytics.sync();
-        if (settings.impactDot) loadImpactDotRuntime();
+        if (isImpactPreviewEnabled()) loadImpactDotRuntime();
 
         for (const input of controls) {
             const key = input.name;
@@ -908,7 +931,7 @@
                     analytics.sync();
                     keepOnScreen();
                 }
-                if (key === 'impactDot' && settings.impactDot) loadImpactDotRuntime();
+                if ((key === 'impactDot' || key === 'trajectoryArc') && input.checked) loadImpactDotRuntime();
                 if (['modelTint', 'selfChams', 'redModelColor', 'blueModelColor', 'modelTintTransparency'].includes(key)) {
                     refreshChamColors();
                 }
@@ -1629,7 +1652,7 @@ if (sblModelTintStrength < 1.0) {
 
         if (character.isLocal) {
             entry.local = record;
-            if (settings.impactDot) {
+            if (isImpactPreviewEnabled()) {
                 record.impactPose = pose;
                 record.impactState = state;
             }
@@ -1901,10 +1924,10 @@ if (sblModelTintStrength < 1.0) {
                 throw new Error('Unexpected projectile exports');
             }
 
-            cameraPrototype.aimRay = function (field) {
+            cameraPrototype.aimRay = function (field, targets, targetCount) {
                 const result = Reflect.apply(nativeAimRay, this, arguments);
-                if (settings.impactDot && this.cam?.isPerspectiveCamera && typeof field?.segHit === 'function') {
-                    impactFieldByCamera.set(this.cam, field);
+                if (isImpactPreviewEnabled() && this.cam?.isPerspectiveCamera && typeof field?.segHit === 'function') {
+                    impactAimByCamera.set(this.cam, { field, targets, targetCount });
                 }
                 return result;
             };
@@ -1920,7 +1943,55 @@ if (sblModelTintStrength < 1.0) {
         }
     }
 
-    function predictSurfaceImpact(local, camera, field, modifiers, runtime) {
+    function isImpactPreviewEnabled() {
+        return settings.impactDot || settings.trajectoryArc;
+    }
+
+    function isPreviewPointVisible(point, eye, field, tolerance = 0.07) {
+        const cover = field.segHit(eye[12], eye[13], eye[14], point.x, point.y, point.z);
+        return !cover || (1 - cover.t) * Math.hypot(point.x - eye[12], point.y - eye[13], point.z - eye[14]) <= tolerance;
+    }
+
+    function makeVisiblePlayerCollision(targets, count, eye, field) {
+        const point = {};
+        return (_ball, ax, ay, az, bx, by, bz, hit) => {
+            const dx = bx - ax, dy = by - ay, dz = bz - az;
+            const lengthSquared = dx * dx + dy * dy + dz * dz;
+            if (lengthSquared <= 0) return false;
+
+            let first = 1;
+            for (let target = 0; target < count; target++) {
+                const spheres = targets[target];
+                if (!spheres) continue;
+                for (let offset = 0; offset + 3 < spheres.length; offset += 4) {
+                    const x = ax - spheres[offset], y = ay - spheres[offset + 1], z = az - spheres[offset + 2];
+                    const radius = spheres[offset + 3];
+                    if (!(radius > 0 && radius < 2)) continue;
+
+                    const along = x * dx + y * dy + z * dz;
+                    const outside = x * x + y * y + z * z - radius * radius;
+                    const discriminant = along * along - lengthSquared * outside;
+                    if (discriminant < 0 || (outside > 0 && along >= 0)) continue;
+                    const t = Math.max(0, (-along - Math.sqrt(discriminant)) / lengthSquared);
+                    if (!(t < first)) continue;
+
+                    point.x = ax + dx * t;
+                    point.y = ay + dy * t;
+                    point.z = az + dz * t;
+                    if (!isPreviewPointVisible(point, eye, field, 0)) continue;
+
+                    first = t;
+                    hit.t = t;
+                    hit.target = target;
+                    hit.sphere = offset / 4;
+                }
+            }
+            return first < 1;
+        };
+    }
+
+    function predictImpact(local, camera, aim, modifiers, runtime, showArc, showPlayerImpacts) {
+        const { field, targets, targetCount } = aim;
         const pose = local.impactPose;
         const state = local.impactState;
         if (!pose?.muzzle || !pose.gunDir || !pose.head || !state || state.frozen || state.bnc) return null;
@@ -1948,49 +2019,98 @@ if (sblModelTintStrength < 1.0) {
         };
         if (!Number.isFinite(preview.x + preview.y + preview.z + preview.vx + preview.vy + preview.vz)) return null;
 
-        // Run the game step on a private preview ball with surface collisions only.
+        // Use only the current aim candidates supplied by the game for the preview.
+        const eye = camera.matrixWorld.elements;
+        const playerCollision = showPlayerImpacts && Number.isInteger(runtime.hit.PLAYER) &&
+            targets && Number.isInteger(targetCount) && targetCount > 0
+            ? makeVisiblePlayerCollision(targets, Math.min(targetCount, targets.length), eye, field)
+            : null;
         const impact = {};
+        const trajectory = showArc ? [origin] : null;
         const maxSteps = Math.ceil(runtime.ball.maxBallLife / runtime.stepSeconds);
         for (let tick = 0; tick < maxSteps; tick++) {
-            if (!runtime.step(preview, field, runtime.stepSeconds, null, impact)) continue;
-            if (impact.kind !== runtime.hit.SOLID && impact.kind !== runtime.hit.GROUND) return null;
+            if (!runtime.step(preview, field, runtime.stepSeconds, playerCollision, impact)) {
+                if (trajectory && tick % 2 === 0) trajectory.push({ x: preview.x, y: preview.y, z: preview.z });
+                continue;
+            }
+            const playerHit = playerCollision && impact.kind === runtime.hit.PLAYER;
+            if (!playerHit && impact.kind !== runtime.hit.SOLID && impact.kind !== runtime.hit.GROUND) return null;
 
-            const eye = camera.matrixWorld.elements;
-            const distance = Math.hypot(impact.x - eye[12], impact.y - eye[13], impact.z - eye[14]);
-            const cover = field.segHit(eye[12], eye[13], eye[14], impact.x, impact.y, impact.z);
-            return cover && (1 - cover.t) * distance > 0.07 ? null : impact;
+            if (!isPreviewPointVisible(impact, eye, field, playerHit ? 0 : 0.07)) return null;
+            const visibleTrajectory = trajectory?.map(point => isPreviewPointVisible(point, eye, field) ? point : null);
+            visibleTrajectory?.push(impact);
+            return {
+                point: impact,
+                trajectory: visibleTrajectory
+            };
         }
 
         return null;
     }
 
-    function drawImpactDot(entry, local, camera, now) {
-        const field = impactFieldByCamera.get(camera);
+    function projectImpactPreviewPoint(point, camera, screen) {
+        screen.set(point.x, point.y, point.z).project(camera);
+        return Math.abs(screen.x) <= 1 && Math.abs(screen.y) <= 1 && Math.abs(screen.z) <= 1;
+    }
+
+    function drawTrajectoryArc(trajectory, camera, screen) {
+        overlayContext.beginPath();
+        let connect = false;
+        for (const point of trajectory) {
+            if (!point || !projectImpactPreviewPoint(point, camera, screen)) {
+                connect = false;
+                continue;
+            }
+
+            const x = (screen.x + 1) * width / 2;
+            const y = (1 - screen.y) * height / 2;
+            if (connect) overlayContext.lineTo(x, y);
+            else overlayContext.moveTo(x, y);
+            connect = true;
+        }
+
+        overlayContext.strokeStyle = '#171717';
+        overlayContext.lineWidth = 3;
+        overlayContext.stroke();
+        overlayContext.strokeStyle = '#ffffff';
+        overlayContext.lineWidth = 1.5;
+        overlayContext.stroke();
+    }
+
+    function drawImpactPreview(entry, local, camera, now) {
+        const aim = impactAimByCamera.get(camera);
         const modifiers = matchTelemetry.getWeaponModifiers(local.slot);
-        if (!local.alive || !impactDotRuntime || !field || !modifiers) {
+        if (!local.alive || !impactDotRuntime || !aim || !modifiers) {
             entry.impactPreview = null;
             return;
         }
 
         // Sample the trajectory at up to 30 Hz, then project it with the current camera every frame.
         const previous = entry.impactPreview;
-        if (!previous || previous.field !== field || previous.modifiers !== modifiers || now - previous.time >= 1000 / 30) {
+        const showArc = settings.trajectoryArc;
+        const showPlayerImpacts = settings.playerImpacts;
+        if (!previous || previous.field !== aim.field || previous.modifiers !== modifiers ||
+            previous.showArc !== showArc || previous.showPlayerImpacts !== showPlayerImpacts ||
+            now - previous.time >= 1000 / 30) {
             entry.impactPreview = {
-                field,
+                field: aim.field,
                 modifiers,
+                showArc,
+                showPlayerImpacts,
                 time: now,
-                point: predictSurfaceImpact(local, camera, field, modifiers, impactDotRuntime)
+                result: predictImpact(local, camera, aim, modifiers, impactDotRuntime, showArc, showPlayerImpacts)
             };
         }
-        const point = entry.impactPreview.point;
-        if (!point) return;
+        const result = entry.impactPreview.result;
+        if (!result) return;
 
-        const screen = camera.position.clone().set(point.x, point.y, point.z).project(camera);
-        if (!(Math.abs(screen.x) <= 1 && Math.abs(screen.y) <= 1 && Math.abs(screen.z) <= 1)) return;
+        const screen = camera.position.clone();
+        if (showArc && result.trajectory) drawTrajectoryArc(result.trajectory, camera, screen);
+        if (!settings.impactDot || !projectImpactPreviewPoint(result.point, camera, screen)) return;
 
         overlayContext.beginPath();
-        overlayContext.arc((screen.x + 1) * width / 2, (1 - screen.y) * height / 2, 3, 0, Math.PI * 2);
-        overlayContext.fillStyle = '#ffffff';
+        overlayContext.arc((screen.x + 1) * width / 2, (1 - screen.y) * height / 2, settings.impactDotSize / 2, 0, Math.PI * 2);
+        overlayContext.fillStyle = settings.impactDotColor;
         overlayContext.strokeStyle = '#171717';
         overlayContext.lineWidth = 2;
         overlayContext.stroke();
@@ -2002,7 +2122,7 @@ if (sblModelTintStrength < 1.0) {
         const local = entry.local;
         const counterEnabled = settings.enemyCounter || settings.teamCounter;
         const overlayEnabled = settings.enemyBoxes || settings.enemyNames ||
-            settings.teamBoxes || settings.teamNames || counterEnabled || settings.impactDot;
+            settings.teamBoxes || settings.teamNames || counterEnabled || isImpactPreviewEnabled();
 
         if (
             !overlayEnabled ||
@@ -2059,13 +2179,13 @@ if (sblModelTintStrength < 1.0) {
             if (name) drawPlayerName(name, botName !== null);
         }
 
-        if (settings.impactDot) {
+        if (isImpactPreviewEnabled()) {
             try {
-                drawImpactDot(entry, local, camera, now);
+                drawImpactPreview(entry, local, camera, now);
             } catch (error) {
                 entry.impactPreview = null;
                 impactDotRuntime = null;
-                console.warn('[SpeedBall HUD] Could not draw Impact Dot.', error);
+                console.warn('[SpeedBall HUD] Could not draw the impact preview.', error);
             }
         } else if (entry.impactPreview) {
             entry.impactPreview = null;

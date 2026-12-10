@@ -842,7 +842,7 @@
             if (binding.startsWith('mouse:')) {
                 const index = Number(binding.slice(6));
                 const labels = ['Left Click', 'Middle Click', 'Right Click', 'Mouse Back', 'Mouse Forward'];
-                return labels[index] ?? Mouse ${index + 1};
+                return labels[index] ?? `Mouse ${index + 1}`;
             }
 
             const code = binding.slice(4);
@@ -958,7 +958,7 @@
         }
 
         function keyboardBinding(event, code) {
-            if (isModifier(code)) return key:${code};
+            if (isModifier(code)) return `key:${code}`;
 
             const parts = [];
             if (event.ctrlKey) parts.push('Ctrl');
@@ -966,7 +966,7 @@
             if (event.shiftKey) parts.push('Shift');
             if (event.metaKey) parts.push('Meta');
             parts.push(code);
-            return key:${parts.join('+')};
+            return `key:${parts.join('+')}`;
         }
 
         function moveMenuFocus(event) {
@@ -1026,7 +1026,7 @@
 
             if (bindingHotkey && code && code === pendingModifier) {
                 consumeHotkeyEvent(event);
-                finishHotkeyBinding(key:${code});
+                finishHotkeyBinding(`key:${code}`);
             } else if (captured || (!panel.hidden && !isHudInput(event))) {
                 consumeHotkeyEvent(event);
             }
@@ -1037,7 +1037,7 @@
             capturedMouseButtons.delete(event.button);
 
             const path = event.composedPath();
-            const binding = mouse:${event.button};
+            const binding = `mouse:${event.button}`;
 
             if (bindingHotkey) {
                 if (path.includes(hotkeyButton) && event.button === 0) return;
@@ -1075,7 +1075,7 @@
         window.addEventListener('pointerdown', event => {
             if (event.pointerType === 'mouse') capturedMouseButtons.delete(event.button);
             const isMouseHotkey = event.pointerType === 'mouse' &&
-                settings.menuShortcut === mouse:${event.button} && !isHudInput(event);
+                settings.menuShortcut === `mouse:${event.button}` && !isHudInput(event);
 
             if (isMouseHotkey || (!panel.hidden && !isHudInput(event))) {
                 // Let the corresponding mousedown reach the hotkey handler.
@@ -1266,7 +1266,7 @@
         }
 
         function updatePing(value) {
-            setReading(pingOutput, value === null ? '—' : ${value} ms);
+            setReading(pingOutput, value === null ? '—' : `${value} ms`);
         }
 
         function updateReadings(browserFps, now) {
@@ -1284,9 +1284,9 @@
             )?.textContent.trim();
 
             setReading(fpsOutput, fps > 0 ? String(Math.round(fps)) : '—');
-            setReading(frameOutput, fps > 0 && Number.isFinite(frameMs) ? ${frameMs.toFixed(1)} ms : '—');
+            setReading(frameOutput, fps > 0 && Number.isFinite(frameMs) ? `${frameMs.toFixed(1)} ms` : '—');
             updatePing(matchTelemetry.value ?? (/^\d+$/.test(boardPing ?? '') ? Number(boardPing) : null));
-            setReading(jitterOutput, hasNetworkSample ? ${latency[2]} ms : '—');
+            setReading(jitterOutput, hasNetworkSample ? `${latency[2]} ms` : '—');
         }
 
         function sample(now) {
@@ -1382,7 +1382,7 @@
             shader.fragmentShader = `
 uniform vec3 sblModelTint;
 uniform float sblModelTintStrength;
- + shader.fragmentShader.replace(output, 
+` + shader.fragmentShader.replace(output, `
 if (sblModelTintStrength > 0.0) {
     outgoingLight = mix(outgoingLight, sblModelTint, sblModelTintStrength);
     diffuseColor.a = mix(diffuseColor.a, 1.0, sblModelTintStrength);
@@ -1413,7 +1413,7 @@ if (sblModelTintStrength < 1.0) {
             });
         }
 
-        const variantKey = ${isBlue}:${isLocal};
+        const variantKey = `${isBlue}:${isLocal}`;
         let material = variants.get(variantKey);
         if (!material) {
             material = original.clone();
@@ -1712,12 +1712,12 @@ if (sblModelTintStrength < 1.0) {
             height !== rect.height ||
             pixelRatio !== dpr
         ) {
-            overlayCanvas.style.width = ${rect.width}px;
-            overlayCanvas.style.height = ${rect.height}px;
+            overlayCanvas.style.width = `${rect.width}px`;
+            overlayCanvas.style.height = `${rect.height}px`;
         }
 
-        const left = ${rect.left}px;
-        const top = ${rect.top}px;
+        const left = `${rect.left}px`;
+        const top = `${rect.top}px`;
 
         if (overlayCanvas.style.left !== left) overlayCanvas.style.left = left;
         if (overlayCanvas.style.top !== top) overlayCanvas.style.top = top;
@@ -1851,7 +1851,7 @@ if (sblModelTintStrength < 1.0) {
         if (width <= padding * 2 || height < fontSize + padding * 2) return;
 
         overlayContext.save();
-        overlayContext.font = bold ${fontSize}px system-ui, "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "Yu Gothic", sans-serif;
+        overlayContext.font = `bold ${fontSize}px system-ui, "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "Yu Gothic", sans-serif`;
         overlayContext.textAlign = 'center';
         overlayContext.textBaseline = 'top';
         overlayContext.lineJoin = 'round';
@@ -2079,14 +2079,14 @@ if (sblModelTintStrength < 1.0) {
 
         if (settings.teamCounter) {
             labels.push({
-                text: Team remaining: ${teamRemaining},
+                text: `Team remaining: ${teamRemaining}`,
                 color: getTeamOverlayColor(localIsBlue)
             });
         }
 
         if (settings.enemyCounter) {
             labels.push({
-                text: Enemies remaining: ${enemyRemaining},
+                text: `Enemies remaining: ${enemyRemaining}`,
                 color: getTeamOverlayColor(!localIsBlue)
             });
         }
@@ -2095,7 +2095,7 @@ if (sblModelTintStrength < 1.0) {
         const top = Math.round(height * settings.position / 100);
         const gap = fontSize;
 
-        overlayContext.font = bold ${fontSize}px system-ui, sans-serif;
+        overlayContext.font = `bold ${fontSize}px system-ui, sans-serif`;
         overlayContext.textAlign = 'left';
         overlayContext.textBaseline = 'top';
         overlayContext.lineWidth = 4;

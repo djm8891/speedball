@@ -24,6 +24,14 @@
     hookJerseyNameRendering();
 
     const HUD_DEFAULTS = {
+        // Aim
+        aimPreview: false,
+        impactDotColor: '#ffffff',
+        impactDotSize: 6,
+        impactDotTransparency: 0,
+        trajectoryArcColor: '#ffffff',
+        trajectoryArcTransparency: 0,
+
         // ESP
         enemyBoxes: true,
         enemyNames: true,
@@ -54,13 +62,6 @@
         fovOverride: false,
         fov: 70,
 
-        // Aim
-        impactDot: false,
-        impactDotColor: '#ffffff',
-        impactDotSize: 6,
-        trajectoryArc: false,
-        playerImpacts: true,
-
         // Settings
         showAnalytics: true,
         menuShortcut: 'key:Ctrl+F10'
@@ -71,6 +72,7 @@
     try {
         const saved = JSON.parse(localStorage.getItem(HUD_SETTINGS_STORAGE_KEY)) || {};
         const legacy = {
+            aimPreview: saved.impactDot === true || saved.trajectoryArc === true,
             enemyBoxes: saved.boxes,
             enemyNames: saved.showNames,
             teamBoxes: saved.boxes !== false && saved.showTeam !== false,
@@ -90,7 +92,7 @@
             if (key === 'position' && !(value >= 0 && value <= 90)) continue;
             if (key === 'thickness' && !(value >= 1 && value <= 8)) continue;
             if (key === 'nameSize' && !(Number.isInteger(value) && value >= 10 && value <= 32)) continue;
-            if (key === 'modelTintTransparency' && !(Number.isInteger(value) && value >= 0 && value <= 100)) continue;
+            if (key.endsWith('Transparency') && !(Number.isInteger(value) && value >= 0 && value <= 100)) continue;
             if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_VERTICAL_FOV && value <= MAX_VERTICAL_FOV)) continue;
             if (key === 'impactDotSize' && !(Number.isInteger(value) && value >= 2 && value <= 24)) continue;
             if (key === 'menuShortcut' && !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
@@ -469,21 +471,51 @@
 
             <section id="panel" hidden aria-label="ESP Settings">
                 <div role="tablist" aria-label="Settings tabs">
-                    <button type="button" role="tab" id="boxes-tab"
-                        aria-controls="boxes-panel" aria-selected="true">ESP</button>
+                    <button type="button" role="tab" id="aim-tab"
+                        aria-controls="aim-panel" aria-selected="true">Aim</button>
+                    <button type="button" role="tab" id="boxes-tab" tabindex="-1"
+                        aria-controls="boxes-panel" aria-selected="false">ESP</button>
                     <button type="button" role="tab" id="chams-tab" tabindex="-1"
                         aria-controls="chams-panel" aria-selected="false">Chams</button>
                     <button type="button" role="tab" id="counter-tab" tabindex="-1"
                         aria-controls="counter-panel" aria-selected="false">Counter</button>
                     <button type="button" role="tab" id="camera-tab" tabindex="-1"
                         aria-controls="camera-panel" aria-selected="false">Camera</button>
-                    <button type="button" role="tab" id="aim-tab" tabindex="-1"
-                        aria-controls="aim-panel" aria-selected="false">Aim</button>
                     <button type="button" role="tab" id="settings-tab" tabindex="-1"
                         aria-controls="settings-panel" aria-selected="false">Settings</button>
                 </div>
 
-                <div role="tabpanel" id="boxes-panel" aria-labelledby="boxes-tab">
+                <div role="tabpanel" id="aim-panel" aria-labelledby="aim-tab">
+                    <div class="setting-row">
+                        <span id="aimPreview-label">Aim Preview</span>
+                        <input type="checkbox" name="aimPreview" aria-labelledby="aimPreview-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="impactDotColor-label">Impact Dot Color</span>
+                        <input type="color" name="impactDotColor" aria-labelledby="impactDotColor-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="impactDotSize-label">Impact Dot Size</span>
+                        <input type="range" name="impactDotSize" aria-labelledby="impactDotSize-label" min="2" max="24">
+                        <span class="range-value" aria-hidden="true"></span>
+                    </div>
+                    <div class="setting-row">
+                        <span id="impactDotTransparency-label">Dot Transparency</span>
+                        <input type="range" name="impactDotTransparency" aria-labelledby="impactDotTransparency-label" min="0" max="100">
+                        <span class="range-value" aria-hidden="true"></span>
+                    </div>
+                    <div class="setting-row">
+                        <span id="trajectoryArcColor-label">Arc Color</span>
+                        <input type="color" name="trajectoryArcColor" aria-labelledby="trajectoryArcColor-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="trajectoryArcTransparency-label">Arc Transparency</span>
+                        <input type="range" name="trajectoryArcTransparency" aria-labelledby="trajectoryArcTransparency-label" min="0" max="100">
+                        <span class="range-value" aria-hidden="true"></span>
+                    </div>
+                </div>
+
+                <div role="tabpanel" id="boxes-panel" aria-labelledby="boxes-tab" hidden>
                     <div class="setting-row">
                         <span id="enemyBoxes-label">Enemy Boxes</span>
                         <input type="checkbox" name="enemyBoxes" aria-labelledby="enemyBoxes-label">
@@ -585,30 +617,6 @@
                         <span id="fov-label">Vertical FOV</span>
                         <input type="range" name="fov" aria-labelledby="fov-label" min="${MIN_VERTICAL_FOV}" max="${MAX_VERTICAL_FOV}">
                         <span class="range-value" aria-hidden="true"></span>
-                    </div>
-                </div>
-
-                <div role="tabpanel" id="aim-panel" aria-labelledby="aim-tab" hidden>
-                    <div class="setting-row">
-                        <span id="impactDot-label">Impact Dot</span>
-                        <input type="checkbox" name="impactDot" aria-labelledby="impactDot-label">
-                    </div>
-                    <div class="setting-row">
-                        <span id="impactDotColor-label">Impact Dot Color</span>
-                        <input type="color" name="impactDotColor" aria-labelledby="impactDotColor-label">
-                    </div>
-                    <div class="setting-row">
-                        <span id="impactDotSize-label">Impact Dot Size</span>
-                        <input type="range" name="impactDotSize" aria-labelledby="impactDotSize-label" min="2" max="24">
-                        <span class="range-value" aria-hidden="true"></span>
-                    </div>
-                    <div class="setting-row">
-                        <span id="trajectoryArc-label">Trajectory Arc</span>
-                        <input type="checkbox" name="trajectoryArc" aria-labelledby="trajectoryArc-label">
-                    </div>
-                    <div class="setting-row">
-                        <span id="playerImpacts-label">Player Impacts</span>
-                        <input type="checkbox" name="playerImpacts" aria-labelledby="playerImpacts-label">
                     </div>
                 </div>
 
@@ -838,8 +846,9 @@
         });
 
         function showRangeValue(input) {
-            const suffix = { position: '%', nameSize: ' px', fov: '°', modelTintTransparency: '%', impactDotSize: ' px' };
-            const display = input.value + (suffix[input.name] ?? '');
+            const suffix = { position: '%', nameSize: ' px', fov: '°', impactDotSize: ' px' };
+            const unit = input.name.endsWith('Transparency') ? '%' : (suffix[input.name] ?? '');
+            const display = input.value + unit;
             input.nextElementSibling.textContent = display;
             input.setAttribute('aria-valuetext', display);
         }
@@ -909,7 +918,7 @@
             }
         });
         analytics.sync();
-        if (isImpactPreviewEnabled()) loadImpactDotRuntime();
+        if (settings.aimPreview) loadImpactDotRuntime();
 
         for (const input of controls) {
             const key = input.name;
@@ -931,7 +940,7 @@
                     analytics.sync();
                     keepOnScreen();
                 }
-                if ((key === 'impactDot' || key === 'trajectoryArc') && input.checked) loadImpactDotRuntime();
+                if (key === 'aimPreview' && settings.aimPreview) loadImpactDotRuntime();
                 if (['modelTint', 'selfChams', 'redModelColor', 'blueModelColor', 'modelTintTransparency'].includes(key)) {
                     refreshChamColors();
                 }
@@ -1652,7 +1661,7 @@ if (sblModelTintStrength < 1.0) {
 
         if (character.isLocal) {
             entry.local = record;
-            if (isImpactPreviewEnabled()) {
+            if (settings.aimPreview) {
                 record.impactPose = pose;
                 record.impactState = state;
             }
@@ -1926,7 +1935,7 @@ if (sblModelTintStrength < 1.0) {
 
             cameraPrototype.aimRay = function (field, targets, targetCount) {
                 const result = Reflect.apply(nativeAimRay, this, arguments);
-                if (isImpactPreviewEnabled() && this.cam?.isPerspectiveCamera && typeof field?.segHit === 'function') {
+                if (settings.aimPreview && this.cam?.isPerspectiveCamera && typeof field?.segHit === 'function') {
                     impactAimByCamera.set(this.cam, { field, targets, targetCount });
                 }
                 return result;
@@ -1941,10 +1950,6 @@ if (sblModelTintStrength < 1.0) {
         } catch (error) {
             console.warn('[SpeedBall HUD] Could not initialize Impact Dot.', error);
         }
-    }
-
-    function isImpactPreviewEnabled() {
-        return settings.impactDot || settings.trajectoryArc;
     }
 
     function isPreviewPointVisible(point, eye, field, tolerance = 0.07) {
@@ -1990,7 +1995,7 @@ if (sblModelTintStrength < 1.0) {
         };
     }
 
-    function predictImpact(local, camera, aim, modifiers, runtime, showArc, showPlayerImpacts) {
+    function predictImpact(local, camera, aim, modifiers, runtime) {
         const { field, targets, targetCount } = aim;
         const pose = local.impactPose;
         const state = local.impactState;
@@ -2021,39 +2026,46 @@ if (sblModelTintStrength < 1.0) {
 
         // Use only the current aim candidates supplied by the game for the preview.
         const eye = camera.matrixWorld.elements;
-        const playerCollision = showPlayerImpacts && Number.isInteger(runtime.hit.PLAYER) &&
+        const playerCollision = Number.isInteger(runtime.hit.PLAYER) &&
             targets && Number.isInteger(targetCount) && targetCount > 0
             ? makeVisiblePlayerCollision(targets, Math.min(targetCount, targets.length), eye, field)
             : null;
         const impact = {};
-        const trajectory = showArc ? [origin] : null;
+        const trajectory = [origin];
         const maxSteps = Math.ceil(runtime.ball.maxBallLife / runtime.stepSeconds);
+        let endPoint = null;
+        let playerImpact = null;
         for (let tick = 0; tick < maxSteps; tick++) {
-            if (!runtime.step(preview, field, runtime.stepSeconds, playerCollision, impact)) {
-                if (trajectory && tick % 2 === 0) trajectory.push({ x: preview.x, y: preview.y, z: preview.z });
-                continue;
+            const stopped = runtime.step(preview, field, runtime.stepSeconds, playerCollision, impact);
+            if (stopped && impact.kind !== runtime.hit.GONE) {
+                const playerHit = playerCollision && impact.kind === runtime.hit.PLAYER;
+                const surfaceHit = impact.kind === runtime.hit.SOLID || impact.kind === runtime.hit.GROUND;
+                if ((playerHit || surfaceHit) && isPreviewPointVisible(impact, eye, field, playerHit ? 0 : 0.07)) {
+                    endPoint = impact;
+                    if (playerHit) playerImpact = impact;
+                }
+                break;
             }
-            const playerHit = playerCollision && impact.kind === runtime.hit.PLAYER;
-            if (!playerHit && impact.kind !== runtime.hit.SOLID && impact.kind !== runtime.hit.GROUND) return null;
 
-            if (!isPreviewPointVisible(impact, eye, field, playerHit ? 0 : 0.07)) return null;
-            const visibleTrajectory = trajectory?.map(point => isPreviewPointVisible(point, eye, field) ? point : null);
-            visibleTrajectory?.push(impact);
-            return {
-                point: impact,
-                trajectory: visibleTrajectory
-            };
+            if (tick % 2 === 0 || stopped || tick === maxSteps - 1) {
+                trajectory.push({ x: preview.x, y: preview.y, z: preview.z });
+            }
+            if (stopped) break;
         }
 
-        return null;
+        const visibleTrajectory = trajectory.map(sample => isPreviewPointVisible(sample, eye, field) ? sample : null);
+        if (endPoint) visibleTrajectory.push(endPoint);
+        return { playerImpact, trajectory: visibleTrajectory };
     }
 
     function projectImpactPreviewPoint(point, camera, screen) {
         screen.set(point.x, point.y, point.z).project(camera);
-        return Math.abs(screen.x) <= 1 && Math.abs(screen.y) <= 1 && Math.abs(screen.z) <= 1;
+        return Number.isFinite(screen.x) && Number.isFinite(screen.y) && Math.abs(screen.z) <= 1;
     }
 
     function drawTrajectoryArc(trajectory, camera, screen) {
+        overlayContext.save();
+        overlayContext.globalAlpha *= 1 - settings.trajectoryArcTransparency / 100;
         overlayContext.beginPath();
         let connect = false;
         for (const point of trajectory) {
@@ -2072,9 +2084,10 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.strokeStyle = '#171717';
         overlayContext.lineWidth = 3;
         overlayContext.stroke();
-        overlayContext.strokeStyle = '#ffffff';
+        overlayContext.strokeStyle = settings.trajectoryArcColor;
         overlayContext.lineWidth = 1.5;
         overlayContext.stroke();
+        overlayContext.restore();
     }
 
     function drawImpactPreview(entry, local, camera, now) {
@@ -2087,27 +2100,27 @@ if (sblModelTintStrength < 1.0) {
 
         // Sample the trajectory at up to 30 Hz, then project it with the current camera every frame.
         const previous = entry.impactPreview;
-        const showArc = settings.trajectoryArc;
-        const showPlayerImpacts = settings.playerImpacts;
         if (!previous || previous.field !== aim.field || previous.modifiers !== modifiers ||
-            previous.showArc !== showArc || previous.showPlayerImpacts !== showPlayerImpacts ||
             now - previous.time >= 1000 / 30) {
             entry.impactPreview = {
                 field: aim.field,
                 modifiers,
-                showArc,
-                showPlayerImpacts,
                 time: now,
-                result: predictImpact(local, camera, aim, modifiers, impactDotRuntime, showArc, showPlayerImpacts)
+                result: predictImpact(local, camera, aim, modifiers, impactDotRuntime)
             };
         }
         const result = entry.impactPreview.result;
         if (!result) return;
 
         const screen = camera.position.clone();
-        if (showArc && result.trajectory) drawTrajectoryArc(result.trajectory, camera, screen);
-        if (!settings.impactDot || !projectImpactPreviewPoint(result.point, camera, screen)) return;
+        if (settings.trajectoryArcTransparency < 100) {
+            drawTrajectoryArc(result.trajectory, camera, screen);
+        }
+        if (settings.impactDotTransparency === 100 || !result.playerImpact ||
+            !projectImpactPreviewPoint(result.playerImpact, camera, screen) || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return;
 
+        overlayContext.save();
+        overlayContext.globalAlpha *= 1 - settings.impactDotTransparency / 100;
         overlayContext.beginPath();
         overlayContext.arc((screen.x + 1) * width / 2, (1 - screen.y) * height / 2, settings.impactDotSize / 2, 0, Math.PI * 2);
         overlayContext.fillStyle = settings.impactDotColor;
@@ -2115,6 +2128,7 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.lineWidth = 2;
         overlayContext.stroke();
         overlayContext.fill();
+        overlayContext.restore();
     }
 
     function drawPlayerOverlay(entry, renderer, camera) {
@@ -2122,7 +2136,7 @@ if (sblModelTintStrength < 1.0) {
         const local = entry.local;
         const counterEnabled = settings.enemyCounter || settings.teamCounter;
         const overlayEnabled = settings.enemyBoxes || settings.enemyNames ||
-            settings.teamBoxes || settings.teamNames || counterEnabled || isImpactPreviewEnabled();
+            settings.teamBoxes || settings.teamNames || counterEnabled || settings.aimPreview;
 
         if (
             !overlayEnabled ||
@@ -2179,7 +2193,7 @@ if (sblModelTintStrength < 1.0) {
             if (name) drawPlayerName(name, botName !== null);
         }
 
-        if (isImpactPreviewEnabled()) {
+        if (settings.aimPreview) {
             try {
                 drawImpactPreview(entry, local, camera, now);
             } catch (error) {

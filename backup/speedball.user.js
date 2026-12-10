@@ -36,6 +36,8 @@
         impactDotSize: 6,
         trajectoryArcColor: '#ffff00',
         trajectoryArcWidth: 1.5,
+        trajectoryEndCrosshair: true,
+        trajectoryEndCrosshairSize: 16,
 
         // ESP
         enemyBoxes: true,
@@ -107,6 +109,7 @@
             if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_VERTICAL_FOV && value <= MAX_VERTICAL_FOV)) continue;
             if (key === 'impactDotSize' && !(Number.isInteger(value) && value >= 2 && value <= 24)) continue;
             if (key === 'trajectoryArcWidth' && !(Number.isInteger(value * 2) && value >= 0.5 && value <= 8)) continue;
+            if (key === 'trajectoryEndCrosshairSize' && !(Number.isInteger(value) && value >= 8 && value <= 36)) continue;
             if ((key === 'menuShortcut' || key === 'panicShortcut') &&
                 !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
 
@@ -533,6 +536,15 @@
                         <input type="range" name="trajectoryArcWidth" aria-labelledby="trajectoryArcWidth-label" min="0.5" max="8" step="0.5">
                         <span class="range-value" aria-hidden="true"></span>
                     </div>
+                    <div class="setting-row">
+                        <span id="trajectoryEndCrosshair-label">End Crosshair</span>
+                        <input type="checkbox" name="trajectoryEndCrosshair" aria-labelledby="trajectoryEndCrosshair-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="trajectoryEndCrosshairSize-label">Crosshair Size</span>
+                        <input type="range" name="trajectoryEndCrosshairSize" aria-labelledby="trajectoryEndCrosshairSize-label" min="8" max="36">
+                        <span class="range-value" aria-hidden="true"></span>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="boxes-panel" aria-labelledby="boxes-tab" hidden>
@@ -891,7 +903,7 @@
         function showRangeValue(input) {
             const suffix = {
                 position: '%', nameSize: ' px', fov: '°', impactDotSize: ' px',
-                trajectoryArcWidth: ' px', modelTintTransparency: '%'
+                trajectoryArcWidth: ' px', trajectoryEndCrosshairSize: ' px', modelTintTransparency: '%'
             };
             const display = input.value + (suffix[input.name] ?? '');
             input.nextElementSibling.textContent = display;
@@ -2017,33 +2029,84 @@ if (sblModelTintStrength < 1.0) {
         return settings.enemyTrajectories || settings.teamTrajectories;
     }
 
+    function resolveImpactDotExports(game, pathname) {
+        const known = IMPACT_DOT_BUILDS[pathname];
+        if (known) {
+            return {
+                camera: game[known.camera], ball: game[known.ball], hit: game[known.hit], step: game[known.step],
+                stepSeconds: game.X, scaleMuzzle: game.ar, isMuzzleOffAim: game[known.offAim], chop: game[known.chop]
+            };
+        }
+
+        // Match the native contracts when a new bundle hash or minified export name changes.
+        const values = [...new Set(Object.values(game))];
+        const objects = values.filter(value => value && typeof value === 'object');
+        const functions = values.filter(value => typeof value === 'function');
+        const unique = (candidates, predicate) => {
+            const matches = candidates.filter(predicate);
+            return matches.length === 1 ? matches[0] : undefined;
+        };
+        const functionSources = functions.filter(fn => fn.length === 3 || fn.length === 5)
+            .map(fn => ({ fn, source: Function.prototype.toString.call(fn) }));
+        const findFunction = (arity, pattern) => unique(functionSources,
+            ({ fn, source }) => fn.length === arity && pattern(source))?.fn;
+        const hitFields = ['NONE', 'GROUND', 'SOLID', 'PLAYER', 'GONE'];
+        const stepSeconds = 1 / 60;
+
+        return {
+            camera: unique(functions, fn => typeof Object.getOwnPropertyDescriptor(fn.prototype ?? {}, 'aimRay')?.value === 'function'),
+            ball: unique(objects, value => ['ballSpeed', 'ballDrag', 'ballRadius', 'gravity', 'maxBallLife']
+                .every(key => Number.isFinite(value[key]))),
+            hit: unique(objects, value => hitFields.every(key => Number.isInteger(value[key])) &&
+                new Set(hitFields.map(key => value[key])).size === hitFields.length),
+            step: findFunction(5, source => ['.ballDrag', '.gravity', '.segHit(', '.solidNormal(', '.bounces', '.maxBallLife']
+                .every(token => source.includes(token))),
+            stepSeconds: values.includes(stepSeconds) ? stepSeconds : undefined,
+            scaleMuzzle: findFunction(5, source => ['.size', '.segHit(', '.x=', '.y=', '.z=']
+                .every(token => source.includes(token))),
+            isMuzzleOffAim: findFunction(3, source => /\{\s*return\s+[$\w]+\(\s*[$\w]+\s*,\s*[$\w]+\s*,\s*[$\w]+\s*\)\.off\s*;?\s*\}$/u.test(source)),
+            chop: unique(objects, value => ['stack', 'chance', 'time', 'spread', 'speed']
+                .every(key => Number.isFinite(value[key])))
+        };
+    }
+
     async function loadImpactDotRuntime() {
         if (impactDotRuntimeRequested) return;
         impactDotRuntimeRequested = true;
 
         const scripts = Array.from(document.querySelectorAll('script[type="module"][src]'));
-        const source = scripts.map(script => new URL(script.src, location.href)).find(
-            url => url.origin === location.origin && Object.hasOwn(IMPACT_DOT_BUILDS, url.pathname)
+        const candidates = scripts.map(script => new URL(script.src, location.href)).filter(
+            url => url.origin === location.origin && /^\/assets\/index-[A-Za-z0-9_-]+\.js$/u.test(url.pathname)
         );
+        const source = candidates.find(url => Object.hasOwn(IMPACT_DOT_BUILDS, url.pathname)) ??
+            (candidates.length === 1 ? candidates[0] : null);
         if (!source) {
-            console.warn('[SpeedBall HUD] Impact Dot is unavailable on this game build.');
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', () => {
+                    impactDotRuntimeRequested = false;
+                    if (settings.aimPreview || hasPlayerTrajectories()) loadImpactDotRuntime();
+                }, { once: true });
+                return;
+            }
+            console.warn('[SpeedBall HUD] Could not find the game bundle for Aim Preview.');
             return;
         }
 
         try {
             const game = await import(source.href);
-            const exports = IMPACT_DOT_BUILDS[source.pathname];
-            const cameraPrototype = game[exports.camera]?.prototype;
+            const { camera, ball, hit, step, stepSeconds, scaleMuzzle, isMuzzleOffAim, chop } =
+                resolveImpactDotExports(game, source.pathname);
+            const cameraPrototype = camera?.prototype;
             const nativeAimRay = cameraPrototype?.aimRay;
-            const ball = game[exports.ball];
-            const hit = game[exports.hit];
-            const step = game[exports.step];
             if (typeof nativeAimRay !== 'function' || typeof step !== 'function' ||
-                !Number.isFinite(ball?.ballSpeed) || !Number.isFinite(ball?.maxBallLife) ||
-                !Number.isFinite(game.X) || game.X <= 0 ||
+                !Number.isFinite(ball?.ballSpeed) || ball.ballSpeed <= 0 ||
+                !Number.isFinite(ball?.maxBallLife) || ball.maxBallLife <= 0 ||
+                !Number.isFinite(stepSeconds) || stepSeconds <= 0 ||
                 !Number.isInteger(hit?.SOLID) || !Number.isInteger(hit?.GROUND) ||
-                typeof game.ar !== 'function' || typeof game[exports.offAim] !== 'function') {
-                throw new Error('Unexpected projectile exports');
+                typeof scaleMuzzle !== 'function' || typeof isMuzzleOffAim !== 'function') {
+                const missing = Object.entries({ camera, ball, hit, step, stepSeconds, scaleMuzzle, isMuzzleOffAim })
+                    .filter(([, value]) => value === undefined).map(([key]) => key);
+                throw new Error(missing.length ? 'Missing projectile exports: ' + missing.join(', ') : 'Unexpected projectile exports');
             }
 
             cameraPrototype.aimRay = function (field, targets, targetCount) {
@@ -2055,14 +2118,10 @@ if (sblModelTintStrength < 1.0) {
                 return result;
             };
             impactDotRuntime = {
-                ball, hit, step,
-                stepSeconds: game.X,
-                scaleMuzzle: game.ar,
-                isMuzzleOffAim: game[exports.offAim],
-                chopSpeed: game[exports.chop]?.speed ?? 1
+                ball, hit, step, stepSeconds, scaleMuzzle, isMuzzleOffAim, chopSpeed: chop?.speed ?? 1
             };
         } catch (error) {
-            console.warn('[SpeedBall HUD] Could not initialize Impact Dot.', error);
+            console.warn('[SpeedBall HUD] Could not initialize Aim Preview for ' + source.pathname, error);
         }
     }
 
@@ -2253,6 +2312,30 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.restore();
     }
 
+    function drawTrajectoryEndCrosshair(x, y, impactRadius) {
+        const gap = impactRadius ? impactRadius + 2 : 2;
+        const reach = Math.max(settings.trajectoryEndCrosshairSize / 2, gap + 2);
+
+        overlayContext.save();
+        overlayContext.lineCap = 'butt';
+        overlayContext.beginPath();
+        overlayContext.moveTo(x - reach, y);
+        overlayContext.lineTo(x - gap, y);
+        overlayContext.moveTo(x + gap, y);
+        overlayContext.lineTo(x + reach, y);
+        overlayContext.moveTo(x, y - reach);
+        overlayContext.lineTo(x, y - gap);
+        overlayContext.moveTo(x, y + gap);
+        overlayContext.lineTo(x, y + reach);
+        overlayContext.strokeStyle = '#171717';
+        overlayContext.lineWidth = 3.5;
+        overlayContext.stroke();
+        overlayContext.strokeStyle = settings.trajectoryArcColor;
+        overlayContext.lineWidth = 1.5;
+        overlayContext.stroke();
+        overlayContext.restore();
+    }
+
     function drawOtherPlayerTrajectory(record, camera, screen, field, now) {
         const pose = record.impactPose;
         const state = record.impactState;
@@ -2316,12 +2399,18 @@ if (sblModelTintStrength < 1.0) {
 
         const screen = camera.position.clone();
         drawTrajectoryArc(result.trajectory, camera, screen);
-        if (!result.playerImpact ||
-            !projectImpactPreviewPoint(result.playerImpact, camera, screen) || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return;
+        const endPoint = result.playerImpact ?? (settings.trajectoryEndCrosshair ? result.trajectory.findLast(Boolean) : null);
+        if (!endPoint || !projectImpactPreviewPoint(endPoint, camera, screen) || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return;
+
+        const x = (screen.x + 1) * width / 2;
+        const y = (1 - screen.y) * height / 2;
+        const impactRadius = result.playerImpact ? settings.impactDotSize / 2 : 0;
+        if (settings.trajectoryEndCrosshair) drawTrajectoryEndCrosshair(x, y, impactRadius);
+        if (!result.playerImpact) return;
 
         overlayContext.save();
         overlayContext.beginPath();
-        overlayContext.arc((screen.x + 1) * width / 2, (1 - screen.y) * height / 2, settings.impactDotSize / 2, 0, Math.PI * 2);
+        overlayContext.arc(x, y, impactRadius, 0, Math.PI * 2);
         overlayContext.fillStyle = settings.impactDotColor;
         overlayContext.strokeStyle = '#171717';
         overlayContext.lineWidth = 2;

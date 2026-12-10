@@ -182,7 +182,7 @@
                     border-color: #718da9;
                 }
                 [role="tabpanel"] { padding: 8px 2px }
-                label, .color-setting {
+                .setting-row {
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
@@ -342,12 +342,12 @@
                     background: linear-gradient(145deg, #ffd18a, #f2a856);
                 }
                 #panel [role="tabpanel"] { padding: 7px 2px 10px; }
-                #panel :is(label, .color-setting) {
+                #panel .setting-row {
                     min-height: 30px;
                     padding: 7px 0;
                     border-bottom: 1px solid #4a322c;
                 }
-                #panel :is(label, .color-setting):last-child { border-bottom: 0; }
+                #panel .setting-row:last-child { border-bottom: 0; }
                 #panel input { accent-color: var(--theme-gold); }
                 #panel input[type="checkbox"] {
                     position: relative;
@@ -424,7 +424,7 @@
                     .hud-action kbd { display: none; }
                     #analytics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
                     #panel { padding: 8px; }
-                    #panel :is(label, .color-setting) { font-size: 13px; }
+                    #panel .setting-row { font-size: 13px; }
                 }
                 @media (forced-colors: active) {
                     #panel input[type="checkbox"] { appearance: auto; }
@@ -468,102 +468,118 @@
                 </div>
 
                 <div role="tabpanel" id="boxes-panel" aria-labelledby="boxes-tab">
-                    <label>Enemy Boxes
-                        <input type="checkbox" name="enemyBoxes">
-                    </label>
-                    <label>Enemy Names
-                        <input type="checkbox" name="enemyNames">
-                    </label>
-                    <label>Team Boxes
-                        <input type="checkbox" name="teamBoxes">
-                    </label>
-                    <label>Team Names
-                        <input type="checkbox" name="teamNames">
-                    </label>
-                    <label>Name Size
-                        <input type="range" name="nameSize" min="10" max="32">
+                    <div class="setting-row">
+                        <span id="enemyBoxes-label">Enemy Boxes</span>
+                        <input type="checkbox" name="enemyBoxes" aria-labelledby="enemyBoxes-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="enemyNames-label">Enemy Names</span>
+                        <input type="checkbox" name="enemyNames" aria-labelledby="enemyNames-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="teamBoxes-label">Team Boxes</span>
+                        <input type="checkbox" name="teamBoxes" aria-labelledby="teamBoxes-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="teamNames-label">Team Names</span>
+                        <input type="checkbox" name="teamNames" aria-labelledby="teamNames-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="nameSize-label">Name Size</span>
+                        <input type="range" name="nameSize" aria-labelledby="nameSize-label" min="10" max="32">
                         <span class="range-value" aria-hidden="true"></span>
-                    </label>
-                    <label>Box Style
-                        <select name="style">
+                    </div>
+                    <div class="setting-row">
+                        <span id="style-label">Box Style</span>
+                        <select name="style" aria-labelledby="style-label">
                             <option value="full">Full</option>
                             <option value="corners">Corners</option>
                             <option value="filled">Filled</option>
                         </select>
-                    </label>
-                    <label>Line Width
-                        <input type="range" name="thickness" min="1" max="8">
+                    </div>
+                    <div class="setting-row">
+                        <span id="thickness-label">Line Width</span>
+                        <input type="range" name="thickness" aria-labelledby="thickness-label" min="1" max="8">
                         <span class="range-value" aria-hidden="true"></span>
-                    </label>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="colors-panel" aria-labelledby="colors-tab" hidden>
-                    <div class="color-setting">
+                    <div class="setting-row">
                         <span id="redteam-label">Red Team Color</span>
                         <input type="color" name="redteam" aria-labelledby="redteam-label">
                     </div>
-                    <div class="color-setting">
+                    <div class="setting-row">
                         <span id="blueteam-label">Blue Team Color</span>
                         <input type="color" name="blueteam" aria-labelledby="blueteam-label">
                     </div>
-                    <div class="color-setting">
+                    <div class="setting-row">
                         <span id="botNameColor-label">Bot Name Color</span>
                         <input type="color" name="botNameColor" aria-labelledby="botNameColor-label">
                     </div>
-                    <div class="color-setting">
+                    <div class="setting-row">
                         <span id="playerNameColor-label">Player Name Color</span>
                         <input type="color" name="playerNameColor" aria-labelledby="playerNameColor-label">
                     </div>
                 </div>
 
                 <div role="tabpanel" id="chams-panel" aria-labelledby="chams-tab" hidden>
-                    <label>Enable Chams
-                        <input type="checkbox" name="modelTint">
-                    </label>
-                    <label>Self Chams
-                        <input type="checkbox" name="selfChams">
-                    </label>
-                    <div class="color-setting">
+                    <div class="setting-row">
+                        <span id="modelTint-label">Enable Chams</span>
+                        <input type="checkbox" name="modelTint" aria-labelledby="modelTint-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="selfChams-label">Self Chams</span>
+                        <input type="checkbox" name="selfChams" aria-labelledby="selfChams-label">
+                    </div>
+                    <div class="setting-row">
                         <span id="redModelColor-label">Red Model Color</span>
                         <input type="color" name="redModelColor" aria-labelledby="redModelColor-label">
                     </div>
-                    <div class="color-setting">
+                    <div class="setting-row">
                         <span id="blueModelColor-label">Blue Model Color</span>
                         <input type="color" name="blueModelColor" aria-labelledby="blueModelColor-label">
                     </div>
-                    <label>Transparency
-                        <input type="range" name="modelTintTransparency" min="0" max="100">
+                    <div class="setting-row">
+                        <span id="modelTintTransparency-label">Transparency</span>
+                        <input type="range" name="modelTintTransparency" aria-labelledby="modelTintTransparency-label" min="0" max="100">
                         <span class="range-value" aria-hidden="true"></span>
-                    </label>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="counter-panel" aria-labelledby="counter-tab" hidden>
-                    <label>Enemy Counter
-                        <input type="checkbox" name="enemyCounter">
-                    </label>
-                    <label>Team Counter
-                        <input type="checkbox" name="teamCounter">
-                    </label>
-                    <label>Vertical Position
-                        <input type="range" name="position" min="1" max="90">
+                    <div class="setting-row">
+                        <span id="enemyCounter-label">Enemy Counter</span>
+                        <input type="checkbox" name="enemyCounter" aria-labelledby="enemyCounter-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="teamCounter-label">Team Counter</span>
+                        <input type="checkbox" name="teamCounter" aria-labelledby="teamCounter-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="position-label">Vertical Position</span>
+                        <input type="range" name="position" aria-labelledby="position-label" min="1" max="90">
                         <span class="range-value" aria-hidden="true"></span>
-                    </label>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="camera-panel" aria-labelledby="camera-tab" hidden>
-                    <label>FOV Override
-                        <input type="checkbox" name="fovOverride">
-                    </label>
-                    <label>Vertical FOV
-                        <input type="range" name="fov" min="${MIN_VERTICAL_FOV}" max="${MAX_VERTICAL_FOV}">
+                    <div class="setting-row">
+                        <span id="fovOverride-label">FOV Override</span>
+                        <input type="checkbox" name="fovOverride" aria-labelledby="fovOverride-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="fov-label">Vertical FOV</span>
+                        <input type="range" name="fov" aria-labelledby="fov-label" min="${MIN_VERTICAL_FOV}" max="${MAX_VERTICAL_FOV}">
                         <span class="range-value" aria-hidden="true"></span>
-                    </label>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="settings-panel" aria-labelledby="settings-tab" hidden>
-                    <label>Show Analytics
-                        <input type="checkbox" name="showAnalytics">
-                    </label>
+                    <div class="setting-row">
+                        <span id="showAnalytics-label">Show Analytics</span>
+                        <input type="checkbox" name="showAnalytics" aria-labelledby="showAnalytics-label">
+                    </div>
                     <div class="hotkey-row">
                         <span id="hotkey-label">Menu Hotkey</span>
                         <button type="button" id="bind-hotkey" aria-pressed="false"

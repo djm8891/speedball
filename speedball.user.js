@@ -25,11 +25,11 @@
 
     const HUD_DEFAULTS = {
         // Aim
-        aimPreview: false,
-        impactDotColor: '#ffffff',
+        aimPreview: true,
+        impactDotColor: '#ff0000',
         impactDotSize: 6,
         impactDotTransparency: 0,
-        trajectoryArcColor: '#ffffff',
+        trajectoryArcColor: '#ffff00',
         trajectoryArcTransparency: 0,
 
         // ESP

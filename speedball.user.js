@@ -34,6 +34,7 @@
         impactDotColor: '#ff0000',
         impactDotSize: 6,
         trajectoryArcColor: '#ffff00',
+        trajectoryArcWidth: 1.5,
 
         // ESP
         enemyBoxes: true,
@@ -100,6 +101,7 @@
             if (key === 'modelTintTransparency' && !(Number.isInteger(value) && value >= 0 && value <= 100)) continue;
             if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_VERTICAL_FOV && value <= MAX_VERTICAL_FOV)) continue;
             if (key === 'impactDotSize' && !(Number.isInteger(value) && value >= 2 && value <= 24)) continue;
+            if (key === 'trajectoryArcWidth' && !(Number.isInteger(value * 2) && value >= 0.5 && value <= 8)) continue;
             if (key === 'menuShortcut' && !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
 
             settings[key] = key === 'position' ? Math.max(1, value) : value;
@@ -516,6 +518,11 @@
                         <span id="trajectoryArcColor-label">Arc Color</span>
                         <input type="color" name="trajectoryArcColor" aria-labelledby="trajectoryArcColor-label">
                     </div>
+                    <div class="setting-row">
+                        <span id="trajectoryArcWidth-label">Arc Line Width</span>
+                        <input type="range" name="trajectoryArcWidth" aria-labelledby="trajectoryArcWidth-label" min="0.5" max="8" step="0.5">
+                        <span class="range-value" aria-hidden="true"></span>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="boxes-panel" aria-labelledby="boxes-tab" hidden>
@@ -849,7 +856,10 @@
         });
 
         function showRangeValue(input) {
-            const suffix = { position: '%', nameSize: ' px', fov: '°', impactDotSize: ' px', modelTintTransparency: '%' };
+            const suffix = {
+                position: '%', nameSize: ' px', fov: '°', impactDotSize: ' px',
+                trajectoryArcWidth: ' px', modelTintTransparency: '%'
+            };
             const display = input.value + (suffix[input.name] ?? '');
             input.nextElementSibling.textContent = display;
             input.setAttribute('aria-valuetext', display);
@@ -2097,16 +2107,21 @@ if (sblModelTintStrength < 1.0) {
         const impact = {};
         const trajectory = [origin];
         const maxSteps = Math.ceil(runtime.ball.maxBallLife / runtime.stepSeconds);
-        let endPoint = null;
+        let endVisible = false;
         let playerImpact = null;
         for (let tick = 0; tick < maxSteps; tick++) {
+            // Retain the final flight segment even when its start falls between display samples.
+            const x = preview.x, y = preview.y, z = preview.z;
             const stopped = runtime.step(preview, field, runtime.stepSeconds, playerCollision, impact);
             if (stopped && impact.kind !== runtime.hit.GONE) {
                 const playerHit = playerCollision && impact.kind === runtime.hit.PLAYER;
                 const surfaceHit = impact.kind === runtime.hit.SOLID || impact.kind === runtime.hit.GROUND;
-                if ((playerHit || surfaceHit) && isPreviewPointVisible(impact, eye, field, playerHit ? 0 : 0.07)) {
-                    endPoint = impact;
-                    if (playerHit) playerImpact = impact;
+                if (playerHit || surfaceHit) {
+                    const previous = trajectory[trajectory.length - 1];
+                    if (previous.x !== x || previous.y !== y || previous.z !== z) trajectory.push({ x, y, z });
+                    trajectory.push(impact);
+                    endVisible = isPreviewPointVisible(impact, eye, field, playerHit ? 0 : 0.07);
+                    if (playerHit && endVisible) playerImpact = impact;
                 }
                 break;
             }
@@ -2117,8 +2132,24 @@ if (sblModelTintStrength < 1.0) {
             if (stopped) break;
         }
 
-        const visibleTrajectory = trajectory.map(sample => isPreviewPointVisible(sample, eye, field) ? sample : null);
-        if (endPoint) visibleTrajectory.push(endPoint);
+        const visibleTrajectory = trajectory.map(sample =>
+            (sample === impact ? endVisible : isPreviewPointVisible(sample, eye, field, 0)) ? sample : null
+        );
+        const lastVisible = visibleTrajectory.findLastIndex(Boolean);
+        if (lastVisible >= 0 && lastVisible < trajectory.length - 1) {
+            let visible = trajectory[lastVisible];
+            let hidden = trajectory[lastVisible + 1];
+            for (let step = 0; step < 7; step++) {
+                const middle = {
+                    x: (visible.x + hidden.x) / 2,
+                    y: (visible.y + hidden.y) / 2,
+                    z: (visible.z + hidden.z) / 2
+                };
+                if (isPreviewPointVisible(middle, eye, field, 0)) visible = middle;
+                else hidden = middle;
+            }
+            visibleTrajectory[lastVisible + 1] = visible;
+        }
         return { playerImpact, trajectory: visibleTrajectory };
     }
 
@@ -2127,28 +2158,46 @@ if (sblModelTintStrength < 1.0) {
         return Number.isFinite(screen.x) && Number.isFinite(screen.y) && Math.abs(screen.z) <= 1;
     }
 
+    function drawTrajectoryDepthBoundary(start, end, camera, screen) {
+        const view = camera.matrixWorldInverse.elements;
+        const startDepth = -(view[2] * start.x + view[6] * start.y + view[10] * start.z + view[14]);
+        const endDepth = -(view[2] * end.x + view[6] * end.y + view[10] * end.z + view[14]);
+        const limit = endDepth < camera.near ? camera.near : camera.far;
+        const t = (limit - startDepth) / (endDepth - startDepth);
+        if (!(t > 0 && t <= 1)) return;
+
+        screen.set(start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t,
+            start.z + (end.z - start.z) * t).project(camera);
+        if (Number.isFinite(screen.x) && Number.isFinite(screen.y)) {
+            overlayContext.lineTo((screen.x + 1) * width / 2, (1 - screen.y) * height / 2);
+        }
+    }
+
     function drawTrajectoryArc(trajectory, camera, screen) {
         overlayContext.save();
+        overlayContext.lineCap = 'round';
+        overlayContext.lineJoin = 'round';
         overlayContext.beginPath();
-        let connect = false;
+        let previous = null;
         for (const point of trajectory) {
             if (!point || !projectImpactPreviewPoint(point, camera, screen)) {
-                connect = false;
+                if (point && previous) drawTrajectoryDepthBoundary(previous, point, camera, screen);
+                previous = null;
                 continue;
             }
 
             const x = (screen.x + 1) * width / 2;
             const y = (1 - screen.y) * height / 2;
-            if (connect) overlayContext.lineTo(x, y);
+            if (previous) overlayContext.lineTo(x, y);
             else overlayContext.moveTo(x, y);
-            connect = true;
+            previous = point;
         }
 
         overlayContext.strokeStyle = '#171717';
-        overlayContext.lineWidth = 3;
+        overlayContext.lineWidth = settings.trajectoryArcWidth + 1.5;
         overlayContext.stroke();
         overlayContext.strokeStyle = settings.trajectoryArcColor;
-        overlayContext.lineWidth = 1.5;
+        overlayContext.lineWidth = settings.trajectoryArcWidth;
         overlayContext.stroke();
         overlayContext.restore();
     }

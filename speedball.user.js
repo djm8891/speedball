@@ -10,6 +10,15 @@
     const chamUniformsByMaterial = new Map();
     const chamGearVariants = new WeakMap();
     const chamGearSourceByVariant = new WeakMap();
+    const impactFieldByCamera = new WeakMap();
+    // Asset hashes and exports verified against the captured and current builds.
+    const IMPACT_DOT_BUILDS = {
+        '/assets/index-C4g25ZRV.js': { camera: 'd2', ball: 'aU', step: 'bc', hit: 'cm', chop: 'eo', offAim: 'er' },
+        '/assets/index-CAcxJrwm.js': { camera: 'd2', ball: 'aU', step: 'bc', hit: 'cm', chop: 'eo', offAim: 'er' },
+        '/assets/index-Dqc_4d7w.js': { camera: 'd5', ball: 'aV', step: 'be', hit: 'cn', chop: 'es', offAim: 'ev' }
+    };
+    let impactDotRuntime = null;
+    let impactDotRuntimeRequested = false;
     const matchTelemetry = observeMatchTelemetry();
 
     hookJerseyNameRendering();
@@ -45,6 +54,7 @@
         // Camera
         fovOverride: false,
         fov: 70,
+        impactDot: false,
 
         // Settings
         showAnalytics: true,
@@ -234,7 +244,7 @@
                 #menu-backdrop {
                     position: fixed;
                     inset: 0;
-                    background: rgba(0, 0, 0, 0.35);
+                    background: rgba(0, 0, 0, 0.95);
                 }
                 #menu-backdrop[hidden] { display: none; }
                 #menu-button:hover { border-color: var(--theme-gold); }
@@ -573,6 +583,10 @@
                         <input type="range" name="fov" aria-labelledby="fov-label" min="${MIN_VERTICAL_FOV}" max="${MAX_VERTICAL_FOV}">
                         <span class="range-value" aria-hidden="true"></span>
                     </div>
+                    <div class="setting-row">
+                        <span id="impactDot-label">Impact Dot</span>
+                        <input type="checkbox" name="impactDot" aria-labelledby="impactDot-label">
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="settings-panel" aria-labelledby="settings-tab" hidden>
@@ -828,7 +842,7 @@
             if (binding.startsWith('mouse:')) {
                 const index = Number(binding.slice(6));
                 const labels = ['Left Click', 'Middle Click', 'Right Click', 'Mouse Back', 'Mouse Forward'];
-                return labels[index] ?? `Mouse ${index + 1}`;
+                return labels[index] ?? Mouse ${index + 1};
             }
 
             const code = binding.slice(4);
@@ -872,6 +886,7 @@
             }
         });
         analytics.sync();
+        if (settings.impactDot) loadImpactDotRuntime();
 
         for (const input of controls) {
             const key = input.name;
@@ -893,6 +908,7 @@
                     analytics.sync();
                     keepOnScreen();
                 }
+                if (key === 'impactDot' && settings.impactDot) loadImpactDotRuntime();
                 if (['modelTint', 'selfChams', 'redModelColor', 'blueModelColor', 'modelTintTransparency'].includes(key)) {
                     refreshChamColors();
                 }
@@ -942,7 +958,7 @@
         }
 
         function keyboardBinding(event, code) {
-            if (isModifier(code)) return `key:${code}`;
+            if (isModifier(code)) return key:${code};
 
             const parts = [];
             if (event.ctrlKey) parts.push('Ctrl');
@@ -950,7 +966,7 @@
             if (event.shiftKey) parts.push('Shift');
             if (event.metaKey) parts.push('Meta');
             parts.push(code);
-            return `key:${parts.join('+')}`;
+            return key:${parts.join('+')};
         }
 
         function moveMenuFocus(event) {
@@ -1010,7 +1026,7 @@
 
             if (bindingHotkey && code && code === pendingModifier) {
                 consumeHotkeyEvent(event);
-                finishHotkeyBinding(`key:${code}`);
+                finishHotkeyBinding(key:${code});
             } else if (captured || (!panel.hidden && !isHudInput(event))) {
                 consumeHotkeyEvent(event);
             }
@@ -1021,7 +1037,7 @@
             capturedMouseButtons.delete(event.button);
 
             const path = event.composedPath();
-            const binding = `mouse:${event.button}`;
+            const binding = mouse:${event.button};
 
             if (bindingHotkey) {
                 if (path.includes(hotkeyButton) && event.button === 0) return;
@@ -1059,7 +1075,7 @@
         window.addEventListener('pointerdown', event => {
             if (event.pointerType === 'mouse') capturedMouseButtons.delete(event.button);
             const isMouseHotkey = event.pointerType === 'mouse' &&
-                settings.menuShortcut === `mouse:${event.button}` && !isHudInput(event);
+                settings.menuShortcut === mouse:${event.button} && !isHudInput(event);
 
             if (isMouseHotkey || (!panel.hidden && !isHudInput(event))) {
                 // Let the corresponding mousedown reach the hotkey handler.
@@ -1102,12 +1118,23 @@
         let matchId = null;
         let localSlot = null;
         let ping = null;
+        let localWeaponModifiers = null;
         const botNames = new Map();
         const state = {
             get value() { return board?.isConnected ? ping : null; },
             getBotName(slot) { return board?.isConnected ? botNames.get(slot) ?? null : null; },
+            getWeaponModifiers(slot) {
+                return board?.isConnected && localSlot >= 0 && slot === localSlot ? localWeaponModifiers : null;
+            },
             onUpdate: null
         };
+
+        function readWeaponModifiers(mods) {
+            localWeaponModifiers = {
+                speed: Number.isFinite(mods?.speed) && mods.speed > 0 ? mods.speed : 1,
+                first: Number.isFinite(mods?.first) && mods.first > 0 ? mods.first : 1
+            };
+        }
 
         function readRoster(roster) {
             botNames.clear();
@@ -1144,7 +1171,13 @@
                         publish(null);
                     }
 
-                    if (currentBoard) readRoster(message.roster);
+                    if (currentBoard) {
+                        readRoster(message.roster);
+                        readWeaponModifiers(message.mods);
+                    }
+                } else if (board?.isConnected && localSlot >= 0 &&
+                    (message?.t === 'mods' || (message?.t === 'build' && message.mods))) {
+                    readWeaponModifiers(message.mods);
                 } else if (board?.isConnected && message?.t === 'roster' && Array.isArray(message.roster)) {
                     readRoster(message.roster);
                 } else if (board?.isConnected && localSlot >= 0 &&
@@ -1233,7 +1266,7 @@
         }
 
         function updatePing(value) {
-            setReading(pingOutput, value === null ? '—' : `${value} ms`);
+            setReading(pingOutput, value === null ? '—' : ${value} ms);
         }
 
         function updateReadings(browserFps, now) {
@@ -1251,9 +1284,9 @@
             )?.textContent.trim();
 
             setReading(fpsOutput, fps > 0 ? String(Math.round(fps)) : '—');
-            setReading(frameOutput, fps > 0 && Number.isFinite(frameMs) ? `${frameMs.toFixed(1)} ms` : '—');
+            setReading(frameOutput, fps > 0 && Number.isFinite(frameMs) ? ${frameMs.toFixed(1)} ms : '—');
             updatePing(matchTelemetry.value ?? (/^\d+$/.test(boardPing ?? '') ? Number(boardPing) : null));
-            setReading(jitterOutput, hasNetworkSample ? `${latency[2]} ms` : '—');
+            setReading(jitterOutput, hasNetworkSample ? ${latency[2]} ms : '—');
         }
 
         function sample(now) {
@@ -1349,7 +1382,7 @@
             shader.fragmentShader = `
 uniform vec3 sblModelTint;
 uniform float sblModelTintStrength;
-` + shader.fragmentShader.replace(output, `
+ + shader.fragmentShader.replace(output, 
 if (sblModelTintStrength > 0.0) {
     outgoingLight = mix(outgoingLight, sblModelTint, sblModelTintStrength);
     diffuseColor.a = mix(diffuseColor.a, 1.0, sblModelTintStrength);
@@ -1380,7 +1413,7 @@ if (sblModelTintStrength < 1.0) {
             });
         }
 
-        const variantKey = `${isBlue}:${isLocal}`;
+        const variantKey = ${isBlue}:${isLocal};
         let material = variants.get(variantKey);
         if (!material) {
             material = original.clone();
@@ -1596,6 +1629,10 @@ if (sblModelTintStrength < 1.0) {
 
         if (character.isLocal) {
             entry.local = record;
+            if (settings.impactDot) {
+                record.impactPose = pose;
+                record.impactState = state;
+            }
         }
 
         attachPlayerChamTint(character);
@@ -1675,12 +1712,12 @@ if (sblModelTintStrength < 1.0) {
             height !== rect.height ||
             pixelRatio !== dpr
         ) {
-            overlayCanvas.style.width = `${rect.width}px`;
-            overlayCanvas.style.height = `${rect.height}px`;
+            overlayCanvas.style.width = ${rect.width}px;
+            overlayCanvas.style.height = ${rect.height}px;
         }
 
-        const left = `${rect.left}px`;
-        const top = `${rect.top}px`;
+        const left = ${rect.left}px;
+        const top = ${rect.top}px;
 
         if (overlayCanvas.style.left !== left) overlayCanvas.style.left = left;
         if (overlayCanvas.style.top !== top) overlayCanvas.style.top = top;
@@ -1814,7 +1851,7 @@ if (sblModelTintStrength < 1.0) {
         if (width <= padding * 2 || height < fontSize + padding * 2) return;
 
         overlayContext.save();
-        overlayContext.font = `bold ${fontSize}px system-ui, "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "Yu Gothic", sans-serif`;
+        overlayContext.font = bold ${fontSize}px system-ui, "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "Yu Gothic", sans-serif;
         overlayContext.textAlign = 'center';
         overlayContext.textBaseline = 'top';
         overlayContext.lineJoin = 'round';
@@ -1835,12 +1872,137 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.restore();
     }
 
+    async function loadImpactDotRuntime() {
+        if (impactDotRuntimeRequested) return;
+        impactDotRuntimeRequested = true;
+
+        const scripts = Array.from(document.querySelectorAll('script[type="module"][src]'));
+        const source = scripts.map(script => new URL(script.src, location.href)).find(
+            url => url.origin === location.origin && Object.hasOwn(IMPACT_DOT_BUILDS, url.pathname)
+        );
+        if (!source) {
+            console.warn('[SpeedBall HUD] Impact Dot is unavailable on this game build.');
+            return;
+        }
+
+        try {
+            const game = await import(source.href);
+            const exports = IMPACT_DOT_BUILDS[source.pathname];
+            const cameraPrototype = game[exports.camera]?.prototype;
+            const nativeAimRay = cameraPrototype?.aimRay;
+            const ball = game[exports.ball];
+            const hit = game[exports.hit];
+            const step = game[exports.step];
+            if (typeof nativeAimRay !== 'function' || typeof step !== 'function' ||
+                !Number.isFinite(ball?.ballSpeed) || !Number.isFinite(ball?.maxBallLife) ||
+                !Number.isFinite(game.X) || game.X <= 0 ||
+                !Number.isInteger(hit?.SOLID) || !Number.isInteger(hit?.GROUND) ||
+                typeof game.ar !== 'function' || typeof game[exports.offAim] !== 'function') {
+                throw new Error('Unexpected projectile exports');
+            }
+
+            cameraPrototype.aimRay = function (field) {
+                const result = Reflect.apply(nativeAimRay, this, arguments);
+                if (settings.impactDot && this.cam?.isPerspectiveCamera && typeof field?.segHit === 'function') {
+                    impactFieldByCamera.set(this.cam, field);
+                }
+                return result;
+            };
+            impactDotRuntime = {
+                ball, hit, step,
+                stepSeconds: game.X,
+                scaleMuzzle: game.ar,
+                isMuzzleOffAim: game[exports.offAim],
+                chopSpeed: game[exports.chop]?.speed ?? 1
+            };
+        } catch (error) {
+            console.warn('[SpeedBall HUD] Could not initialize Impact Dot.', error);
+        }
+    }
+
+    function predictSurfaceImpact(local, camera, field, modifiers, runtime) {
+        const pose = local.impactPose;
+        const state = local.impactState;
+        if (!pose?.muzzle || !pose.gunDir || !pose.head || !state || state.frozen || state.bnc) return null;
+
+        const origin = runtime.scaleMuzzle(field, state.x, state.z, pose.muzzle, {});
+        const pocket = pose.pocket;
+        if (pocket && field.segHit(pocket.x, pocket.y, pocket.z, pose.muzzle.x, pose.muzzle.y, pose.muzzle.z)) return null;
+
+        const useMuzzleDirection = state.carry > 0.35 || runtime.isMuzzleOffAim(state, field, pose);
+        const pitchCosine = Math.cos(state.aimPitch);
+        const direction = useMuzzleDirection ? pose.gunDir : {
+            x: Math.sin(state.aimYaw) * pitchCosine,
+            y: Math.sin(state.aimPitch),
+            z: Math.cos(state.aimYaw) * pitchCosine
+        };
+        const firstShotMultiplier = state.pullGap + runtime.stepSeconds >= 0.6 ? modifiers.first : 1;
+        const speed = runtime.ball.ballSpeed * modifiers.speed * firstShotMultiplier *
+            (state.chop > 0 ? runtime.chopSpeed : 1);
+        const preview = {
+            id: 0, life: 0, alive: true, bounces: 0,
+            x: origin.x, y: origin.y, z: origin.z,
+            vx: direction.x * speed + state.vx,
+            vy: direction.y * speed,
+            vz: direction.z * speed + state.vz
+        };
+        if (!Number.isFinite(preview.x + preview.y + preview.z + preview.vx + preview.vy + preview.vz)) return null;
+
+        // Run the game step on a private preview ball with surface collisions only.
+        const impact = {};
+        const maxSteps = Math.ceil(runtime.ball.maxBallLife / runtime.stepSeconds);
+        for (let tick = 0; tick < maxSteps; tick++) {
+            if (!runtime.step(preview, field, runtime.stepSeconds, null, impact)) continue;
+            if (impact.kind !== runtime.hit.SOLID && impact.kind !== runtime.hit.GROUND) return null;
+
+            const eye = camera.matrixWorld.elements;
+            const distance = Math.hypot(impact.x - eye[12], impact.y - eye[13], impact.z - eye[14]);
+            const cover = field.segHit(eye[12], eye[13], eye[14], impact.x, impact.y, impact.z);
+            return cover && (1 - cover.t) * distance > 0.07 ? null : impact;
+        }
+
+        return null;
+    }
+
+    function drawImpactDot(entry, local, camera, now) {
+        const field = impactFieldByCamera.get(camera);
+        const modifiers = matchTelemetry.getWeaponModifiers(local.slot);
+        if (!local.alive || !impactDotRuntime || !field || !modifiers) {
+            entry.impactPreview = null;
+            return;
+        }
+
+        // Sample the trajectory at up to 30 Hz, then project it with the current camera every frame.
+        const previous = entry.impactPreview;
+        if (!previous || previous.field !== field || previous.modifiers !== modifiers || now - previous.time >= 1000 / 30) {
+            entry.impactPreview = {
+                field,
+                modifiers,
+                time: now,
+                point: predictSurfaceImpact(local, camera, field, modifiers, impactDotRuntime)
+            };
+        }
+        const point = entry.impactPreview.point;
+        if (!point) return;
+
+        const screen = camera.position.clone().set(point.x, point.y, point.z).project(camera);
+        if (!(Math.abs(screen.x) <= 1 && Math.abs(screen.y) <= 1 && Math.abs(screen.z) <= 1)) return;
+
+        overlayContext.beginPath();
+        overlayContext.arc((screen.x + 1) * width / 2, (1 - screen.y) * height / 2, 3, 0, Math.PI * 2);
+        overlayContext.fillStyle = '#ffffff';
+        overlayContext.strokeStyle = '#171717';
+        overlayContext.lineWidth = 2;
+        overlayContext.stroke();
+        overlayContext.fill();
+    }
+
     function drawPlayerOverlay(entry, renderer, camera) {
         const now = performance.now();
         const local = entry.local;
         const counterEnabled = settings.enemyCounter || settings.teamCounter;
         const overlayEnabled = settings.enemyBoxes || settings.enemyNames ||
-            settings.teamBoxes || settings.teamNames || counterEnabled;
+            settings.teamBoxes || settings.teamNames || counterEnabled || settings.impactDot;
 
         if (
             !overlayEnabled ||
@@ -1897,6 +2059,18 @@ if (sblModelTintStrength < 1.0) {
             if (name) drawPlayerName(name, botName !== null);
         }
 
+        if (settings.impactDot) {
+            try {
+                drawImpactDot(entry, local, camera, now);
+            } catch (error) {
+                entry.impactPreview = null;
+                impactDotRuntime = null;
+                console.warn('[SpeedBall HUD] Could not draw Impact Dot.', error);
+            }
+        } else if (entry.impactPreview) {
+            entry.impactPreview = null;
+        }
+
         if (overlayCanvas.style.visibility !== 'visible') overlayCanvas.style.visibility = 'visible';
 
         if (!counterEnabled) return;
@@ -1905,14 +2079,14 @@ if (sblModelTintStrength < 1.0) {
 
         if (settings.teamCounter) {
             labels.push({
-                text: `Team remaining: ${teamRemaining}`,
+                text: Team remaining: ${teamRemaining},
                 color: getTeamOverlayColor(localIsBlue)
             });
         }
 
         if (settings.enemyCounter) {
             labels.push({
-                text: `Enemies remaining: ${enemyRemaining}`,
+                text: Enemies remaining: ${enemyRemaining},
                 color: getTeamOverlayColor(!localIsBlue)
             });
         }
@@ -1921,7 +2095,7 @@ if (sblModelTintStrength < 1.0) {
         const top = Math.round(height * settings.position / 100);
         const gap = fontSize;
 
-        overlayContext.font = `bold ${fontSize}px system-ui, sans-serif`;
+        overlayContext.font = bold ${fontSize}px system-ui, sans-serif;
         overlayContext.textAlign = 'left';
         overlayContext.textBaseline = 'top';
         overlayContext.lineWidth = 4;

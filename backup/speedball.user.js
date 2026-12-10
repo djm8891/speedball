@@ -32,6 +32,7 @@
 
         // Chams
         modelTint: false,
+        selfChams: false,
         redModelColor: '#ffff00',
         blueModelColor: '#00ffff',
         modelTintTransparency: 0,
@@ -43,7 +44,7 @@
 
         // Camera
         fovOverride: false,
-        fov: 83,
+        fov: 70,
 
         // Settings
         showAnalytics: true,
@@ -181,7 +182,7 @@
                     border-color: #718da9;
                 }
                 [role="tabpanel"] { padding: 8px 2px }
-                label {
+                .setting-row {
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
@@ -233,7 +234,7 @@
                 #menu-backdrop {
                     position: fixed;
                     inset: 0;
-                    background: #1007034d;
+                    background: rgba(0, 0, 0, 0.35);
                 }
                 #menu-backdrop[hidden] { display: none; }
                 #menu-button:hover { border-color: var(--theme-gold); }
@@ -341,12 +342,12 @@
                     background: linear-gradient(145deg, #ffd18a, #f2a856);
                 }
                 #panel [role="tabpanel"] { padding: 7px 2px 10px; }
-                #panel label {
+                #panel .setting-row {
                     min-height: 30px;
                     padding: 7px 0;
                     border-bottom: 1px solid #4a322c;
                 }
-                #panel label:last-child { border-bottom: 0; }
+                #panel .setting-row:last-child { border-bottom: 0; }
                 #panel input { accent-color: var(--theme-gold); }
                 #panel input[type="checkbox"] {
                     position: relative;
@@ -423,7 +424,7 @@
                     .hud-action kbd { display: none; }
                     #analytics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
                     #panel { padding: 8px; }
-                    #panel label { font-size: 13px; }
+                    #panel .setting-row { font-size: 13px; }
                 }
                 @media (forced-colors: active) {
                     #panel input[type="checkbox"] { appearance: auto; }
@@ -467,93 +468,118 @@
                 </div>
 
                 <div role="tabpanel" id="boxes-panel" aria-labelledby="boxes-tab">
-                    <label>Enemy Boxes
-                        <input type="checkbox" name="enemyBoxes">
-                    </label>
-                    <label>Enemy Names
-                        <input type="checkbox" name="enemyNames">
-                    </label>
-                    <label>Team Boxes
-                        <input type="checkbox" name="teamBoxes">
-                    </label>
-                    <label>Team Names
-                        <input type="checkbox" name="teamNames">
-                    </label>
-                    <label>Name Size
-                        <input type="range" name="nameSize" min="10" max="32">
+                    <div class="setting-row">
+                        <span id="enemyBoxes-label">Enemy Boxes</span>
+                        <input type="checkbox" name="enemyBoxes" aria-labelledby="enemyBoxes-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="enemyNames-label">Enemy Names</span>
+                        <input type="checkbox" name="enemyNames" aria-labelledby="enemyNames-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="teamBoxes-label">Team Boxes</span>
+                        <input type="checkbox" name="teamBoxes" aria-labelledby="teamBoxes-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="teamNames-label">Team Names</span>
+                        <input type="checkbox" name="teamNames" aria-labelledby="teamNames-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="nameSize-label">Name Size</span>
+                        <input type="range" name="nameSize" aria-labelledby="nameSize-label" min="10" max="32">
                         <span class="range-value" aria-hidden="true"></span>
-                    </label>
-                    <label>Box Style
-                        <select name="style">
+                    </div>
+                    <div class="setting-row">
+                        <span id="style-label">Box Style</span>
+                        <select name="style" aria-labelledby="style-label">
                             <option value="full">Full</option>
                             <option value="corners">Corners</option>
                             <option value="filled">Filled</option>
                         </select>
-                    </label>
-                    <label>Line Width
-                        <input type="range" name="thickness" min="1" max="8">
+                    </div>
+                    <div class="setting-row">
+                        <span id="thickness-label">Line Width</span>
+                        <input type="range" name="thickness" aria-labelledby="thickness-label" min="1" max="8">
                         <span class="range-value" aria-hidden="true"></span>
-                    </label>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="colors-panel" aria-labelledby="colors-tab" hidden>
-                    <label>Red Team Color
-                        <input type="color" name="redteam">
-                    </label>
-                    <label>Blue Team Color
-                        <input type="color" name="blueteam">
-                    </label>
-                    <label>Bot Name Color
-                        <input type="color" name="botNameColor">
-                    </label>
-                    <label>Player Name Color
-                        <input type="color" name="playerNameColor">
-                    </label>
+                    <div class="setting-row">
+                        <span id="redteam-label">Red Team Color</span>
+                        <input type="color" name="redteam" aria-labelledby="redteam-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="blueteam-label">Blue Team Color</span>
+                        <input type="color" name="blueteam" aria-labelledby="blueteam-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="botNameColor-label">Bot Name Color</span>
+                        <input type="color" name="botNameColor" aria-labelledby="botNameColor-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="playerNameColor-label">Player Name Color</span>
+                        <input type="color" name="playerNameColor" aria-labelledby="playerNameColor-label">
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="chams-panel" aria-labelledby="chams-tab" hidden>
-                    <label>Enable Chams
-                        <input type="checkbox" name="modelTint">
-                    </label>
-                    <label>Red Model Color
-                        <input type="color" name="redModelColor">
-                    </label>
-                    <label>Blue Model Color
-                        <input type="color" name="blueModelColor">
-                    </label>
-                    <label>Tint Transparency
-                        <input type="range" name="modelTintTransparency" min="0" max="100">
+                    <div class="setting-row">
+                        <span id="modelTint-label">Enable Chams</span>
+                        <input type="checkbox" name="modelTint" aria-labelledby="modelTint-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="selfChams-label">Self Chams</span>
+                        <input type="checkbox" name="selfChams" aria-labelledby="selfChams-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="redModelColor-label">Red Model Color</span>
+                        <input type="color" name="redModelColor" aria-labelledby="redModelColor-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="blueModelColor-label">Blue Model Color</span>
+                        <input type="color" name="blueModelColor" aria-labelledby="blueModelColor-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="modelTintTransparency-label">Transparency</span>
+                        <input type="range" name="modelTintTransparency" aria-labelledby="modelTintTransparency-label" min="0" max="100">
                         <span class="range-value" aria-hidden="true"></span>
-                    </label>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="counter-panel" aria-labelledby="counter-tab" hidden>
-                    <label>Enemy Counter
-                        <input type="checkbox" name="enemyCounter">
-                    </label>
-                    <label>Team Counter
-                        <input type="checkbox" name="teamCounter">
-                    </label>
-                    <label>Vertical Position
-                        <input type="range" name="position" min="1" max="90">
+                    <div class="setting-row">
+                        <span id="enemyCounter-label">Enemy Counter</span>
+                        <input type="checkbox" name="enemyCounter" aria-labelledby="enemyCounter-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="teamCounter-label">Team Counter</span>
+                        <input type="checkbox" name="teamCounter" aria-labelledby="teamCounter-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="position-label">Vertical Position</span>
+                        <input type="range" name="position" aria-labelledby="position-label" min="1" max="90">
                         <span class="range-value" aria-hidden="true"></span>
-                    </label>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="camera-panel" aria-labelledby="camera-tab" hidden>
-                    <label>FOV Override
-                        <input type="checkbox" name="fovOverride">
-                    </label>
-                    <label>Vertical FOV
-                        <input type="range" name="fov" min="${MIN_VERTICAL_FOV}" max="${MAX_VERTICAL_FOV}">
+                    <div class="setting-row">
+                        <span id="fovOverride-label">FOV Override</span>
+                        <input type="checkbox" name="fovOverride" aria-labelledby="fovOverride-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="fov-label">Vertical FOV</span>
+                        <input type="range" name="fov" aria-labelledby="fov-label" min="${MIN_VERTICAL_FOV}" max="${MAX_VERTICAL_FOV}">
                         <span class="range-value" aria-hidden="true"></span>
-                    </label>
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="settings-panel" aria-labelledby="settings-tab" hidden>
-                    <label>Show Analytics
-                        <input type="checkbox" name="showAnalytics">
-                    </label>
+                    <div class="setting-row">
+                        <span id="showAnalytics-label">Show Analytics</span>
+                        <input type="checkbox" name="showAnalytics" aria-labelledby="showAnalytics-label">
+                    </div>
                     <div class="hotkey-row">
                         <span id="hotkey-label">Menu Hotkey</span>
                         <button type="button" id="bind-hotkey" aria-pressed="false"
@@ -867,7 +893,7 @@
                     analytics.sync();
                     keepOnScreen();
                 }
-                if (['modelTint', 'redModelColor', 'blueModelColor', 'modelTintTransparency'].includes(key)) {
+                if (['modelTint', 'selfChams', 'redModelColor', 'blueModelColor', 'modelTintTransparency'].includes(key)) {
                     refreshChamColors();
                 }
             });
@@ -1275,34 +1301,38 @@
         };
     }
 
-    function getChamTintStrength() {
-        return settings.modelTint ? (100 - settings.modelTintTransparency) / 100 : 0;
+    function getChamTintStrength(isLocal) {
+        return settings.modelTint && (!isLocal || settings.selfChams)
+            ? (100 - settings.modelTintTransparency) / 100
+            : 0;
     }
 
     function refreshChamColors() {
-        const strength = getChamTintStrength();
         for (const tint of chamUniformsByMaterial.values()) {
-            tint.strength.value = strength;
+            tint.strength.value = getChamTintStrength(tint.isLocal);
             tint.color.value.set(tint.isBlue ? settings.blueModelColor : settings.redModelColor);
         }
     }
 
-    function attachChamShader(material, isBlue) {
+    function attachChamShader(material, isBlue, isLocal) {
         if (!material?.color?.isColor) return;
 
         const current = chamUniformsByMaterial.get(material);
         if (current) {
-            if (current.isBlue !== isBlue) {
+            if (current.isBlue !== isBlue || current.isLocal !== isLocal) {
                 current.isBlue = isBlue;
+                current.isLocal = isLocal;
                 current.color.value.set(isBlue ? settings.blueModelColor : settings.redModelColor);
+                current.strength.value = getChamTintStrength(isLocal);
             }
             return;
         }
 
         const tint = {
             isBlue,
+            isLocal,
             color: { value: material.color.clone().set(isBlue ? settings.blueModelColor : settings.redModelColor) },
-            strength: { value: getChamTintStrength() }
+            strength: { value: getChamTintStrength(isLocal) }
         };
         const compile = material.onBeforeCompile;
         const cacheKey = material.customProgramCacheKey;
@@ -1338,7 +1368,7 @@ if (sblModelTintStrength < 1.0) {
         material.needsUpdate = true;
     }
 
-    function getChamGearMaterial(original, isBlue) {
+    function getChamGearMaterial(original, isBlue, isLocal) {
         let variants = chamGearVariants.get(original);
         if (!variants) {
             variants = new Map();
@@ -1350,14 +1380,15 @@ if (sblModelTintStrength < 1.0) {
             });
         }
 
-        let material = variants.get(isBlue);
+        const variantKey = `${isBlue}:${isLocal}`;
+        let material = variants.get(variantKey);
         if (!material) {
             material = original.clone();
             material.onBeforeCompile = original.onBeforeCompile.bind(original);
             material.customProgramCacheKey = original.customProgramCacheKey.bind(original);
-            attachChamShader(material, isBlue);
+            attachChamShader(material, isBlue, isLocal);
             chamGearSourceByVariant.set(material, original);
-            variants.set(isBlue, material);
+            variants.set(variantKey, material);
         }
         return material;
     }
@@ -1366,26 +1397,27 @@ if (sblModelTintStrength < 1.0) {
         if (!settings.modelTint && chamUniformsByMaterial.size === 0) return;
 
         const isBlue = Number(character.team) === 1;
-        if (settings.modelTint) {
-            attachChamShader(character.rigged?.body?.material, isBlue);
-            attachChamShader(character.bodyMat, isBlue);
-            attachChamShader(character.headband?.material, isBlue);
+        const isLocal = Boolean(character.isLocal);
+        const tintPlayer = settings.modelTint && (!isLocal || settings.selfChams);
+        if (tintPlayer) {
+            attachChamShader(character.rigged?.body?.material, isBlue, isLocal);
+            attachChamShader(character.bodyMat, isBlue, isLocal);
+            attachChamShader(character.headband?.material, isBlue, isLocal);
         }
 
         for (const mesh of character.meshes ?? []) {
             const current = mesh.material;
             const original = chamGearSourceByVariant.get(current) ?? current;
-            if (!settings.modelTint) {
+            if (!tintPlayer) {
                 if (original !== current) mesh.material = original;
                 continue;
             }
 
-            // The game shares gear materials across players. Keep separate team variants
-            // and leave the native shadow and outline materials on their original meshes.
+            // Keep local gear independent of teammates' shared materials.
             if (original === character.bodyMat || !original?.userData?.cel ||
                 !original.color?.isColor || original.userData.shadowOnly || original.userData.hullScale) continue;
 
-            const material = getChamGearMaterial(original, isBlue);
+            const material = getChamGearMaterial(original, isBlue, isLocal);
             if (material !== current) mesh.material = material;
         }
     }

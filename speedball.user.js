@@ -2,6 +2,8 @@
     'use strict';
 
     const PLAYER_RECORD_EXPIRY_MS = 250;
+    const PLAYER_OUT_STANCE = 6;
+    const BOUNCE_STATUS = { NONE: 0, METER: 1, CHECK: 2 };
     const MAX_OVERLAY_PIXEL_RATIO = 2;
     const MIN_VERTICAL_FOV = 35;
     const MAX_VERTICAL_FOV = 110;
@@ -1150,9 +1152,11 @@
         let localSlot = null;
         let ping = null;
         let localWeaponModifiers = null;
+        let counterMatch = null;
         const botNames = new Map();
         const state = {
             get value() { return board?.isConnected ? ping : null; },
+            get counterMatch() { return board?.isConnected ? counterMatch : null; },
             getBotName(slot) { return board?.isConnected ? botNames.get(slot) ?? null : null; },
             getWeaponModifiers(slot) {
                 return board?.isConnected && localSlot >= 0 && slot === localSlot ? localWeaponModifiers : null;
@@ -1169,9 +1173,12 @@
 
         function readRoster(roster) {
             botNames.clear();
+            counterMatch.slots.clear();
 
             for (const player of roster) {
-                if (player?.bot === true && Number.isInteger(player.slot) && player.slot >= 0) {
+                if (!Number.isInteger(player?.slot) || player.slot < 0) continue;
+                counterMatch.slots.add(player.slot);
+                if (player.bot === true) {
                     botNames.set(player.slot, typeof player.name === 'string' ? player.name.trim().toUpperCase() : '');
                 }
             }
@@ -1199,6 +1206,7 @@
                         board = currentBoard;
                         matchId = message.matchId;
                         localSlot = message.slot;
+                        counterMatch = { slots: new Set() };
                         publish(null);
                     }
 
@@ -1597,6 +1605,8 @@ if (sblModelTintStrength < 1.0) {
             entry = {
                 camera: character.deps.view,
                 players: new Set(),
+                counterPlayers: new Map(),
+                counterMatch: null,
                 local: null,
                 nativeFov: null,
                 appliedFov: null
@@ -1657,6 +1667,7 @@ if (sblModelTintStrength < 1.0) {
         record.slot = state.id;
         record.alive = state.alive === 1 || state.alive === true;
         record.time = performance.now();
+        updateCounterPlayer(entry, state, Number(character.team) === 1);
 
         if (character.isLocal) entry.local = record;
         if (character.isLocal ? settings.aimPreview : hasPlayerTrajectories()) {
@@ -1665,6 +1676,41 @@ if (sblModelTintStrength < 1.0) {
         }
 
         attachPlayerChamTint(character);
+    }
+
+    function updateCounterPlayer(entry, state, isBlueTeam) {
+        const counterMatch = matchTelemetry.counterMatch;
+        if (entry.counterMatch !== counterMatch) {
+            entry.counterPlayers.clear();
+            entry.counterMatch = counterMatch;
+        }
+
+        const slot = state.id;
+        if (!Number.isInteger(slot) || slot < 0) return;
+
+        const bouncePending = state.bnc === BOUNCE_STATUS.METER || state.bnc === BOUNCE_STATUS.CHECK;
+        if (state.alive === 1 || state.alive === true || bouncePending) {
+            entry.counterPlayers.set(slot, isBlueTeam);
+        } else if ((state.alive === 0 || state.alive === false) &&
+            state.st === PLAYER_OUT_STANCE && state.bnc === BOUNCE_STATUS.NONE) {
+            entry.counterPlayers.delete(slot);
+        }
+    }
+
+    function countRemainingPlayers(entry, localIsBlue) {
+        let team = 0;
+        let enemies = 0;
+        const roster = entry.counterMatch?.slots;
+        for (const [slot, isBlueTeam] of entry.counterPlayers) {
+            if (roster && !roster.has(slot)) {
+                entry.counterPlayers.delete(slot);
+            } else if (isBlueTeam === localIsBlue) {
+                team++;
+            } else {
+                enemies++;
+            }
+        }
+        return { team, enemies };
     }
 
     function hidePlayerOverlay() {
@@ -2205,8 +2251,6 @@ if (sblModelTintStrength < 1.0) {
             ? impactAimByCamera.get(camera)?.field
             : null;
         const trajectoryScreen = trajectoryField ? camera.position.clone() : null;
-        let teamRemaining = 0;
-        let enemyRemaining = 0;
 
         for (const record of entry.players) {
             const player = record.character;
@@ -2220,12 +2264,6 @@ if (sblModelTintStrength < 1.0) {
 
             const playerIsBlue = Number(player.team) === 1;
             const isTeammate = playerIsBlue === localIsBlue;
-
-            if (isTeammate) {
-                teamRemaining++;
-            } else {
-                enemyRemaining++;
-            }
 
             if (player.isLocal || !record.spheres) continue;
 
@@ -2261,17 +2299,18 @@ if (sblModelTintStrength < 1.0) {
         if (!counterEnabled) return;
 
         const labels = [];
+        const remaining = countRemainingPlayers(entry, localIsBlue);
 
         if (settings.teamCounter) {
             labels.push({
-                text: `Team remaining: ${teamRemaining}`,
+                text: `Team remaining: ${remaining.team}`,
                 color: getTeamOverlayColor(localIsBlue)
             });
         }
 
         if (settings.enemyCounter) {
             labels.push({
-                text: `Enemies remaining: ${enemyRemaining}`,
+                text: `Enemies remaining: ${remaining.enemies}`,
                 color: getTeamOverlayColor(!localIsBlue)
             });
         }

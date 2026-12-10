@@ -182,7 +182,7 @@
                     border-color: #718da9;
                 }
                 [role="tabpanel"] { padding: 8px 2px }
-                label {
+                label, .color-setting {
                     display: flex;
                     align-items: center;
                     justify-content: space-between;
@@ -342,12 +342,12 @@
                     background: linear-gradient(145deg, #ffd18a, #f2a856);
                 }
                 #panel [role="tabpanel"] { padding: 7px 2px 10px; }
-                #panel label {
+                #panel :is(label, .color-setting) {
                     min-height: 30px;
                     padding: 7px 0;
                     border-bottom: 1px solid #4a322c;
                 }
-                #panel label:last-child { border-bottom: 0; }
+                #panel :is(label, .color-setting):last-child { border-bottom: 0; }
                 #panel input { accent-color: var(--theme-gold); }
                 #panel input[type="checkbox"] {
                     position: relative;
@@ -424,7 +424,7 @@
                     .hud-action kbd { display: none; }
                     #analytics-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
                     #panel { padding: 8px; }
-                    #panel label { font-size: 13px; }
+                    #panel :is(label, .color-setting) { font-size: 13px; }
                 }
                 @media (forced-colors: active) {
                     #panel input[type="checkbox"] { appearance: auto; }
@@ -498,18 +498,22 @@
                 </div>
 
                 <div role="tabpanel" id="colors-panel" aria-labelledby="colors-tab" hidden>
-                    <label>Red Team Color
-                        <input type="color" name="redteam">
-                    </label>
-                    <label>Blue Team Color
-                        <input type="color" name="blueteam">
-                    </label>
-                    <label>Bot Name Color
-                        <input type="color" name="botNameColor">
-                    </label>
-                    <label>Player Name Color
-                        <input type="color" name="playerNameColor">
-                    </label>
+                    <div class="color-setting">
+                        <span id="redteam-label">Red Team Color</span>
+                        <input type="color" name="redteam" aria-labelledby="redteam-label">
+                    </div>
+                    <div class="color-setting">
+                        <span id="blueteam-label">Blue Team Color</span>
+                        <input type="color" name="blueteam" aria-labelledby="blueteam-label">
+                    </div>
+                    <div class="color-setting">
+                        <span id="botNameColor-label">Bot Name Color</span>
+                        <input type="color" name="botNameColor" aria-labelledby="botNameColor-label">
+                    </div>
+                    <div class="color-setting">
+                        <span id="playerNameColor-label">Player Name Color</span>
+                        <input type="color" name="playerNameColor" aria-labelledby="playerNameColor-label">
+                    </div>
                 </div>
 
                 <div role="tabpanel" id="chams-panel" aria-labelledby="chams-tab" hidden>
@@ -519,12 +523,14 @@
                     <label>Self Chams
                         <input type="checkbox" name="selfChams">
                     </label>
-                    <label>Red Model Color
-                        <input type="color" name="redModelColor">
-                    </label>
-                    <label>Blue Model Color
-                        <input type="color" name="blueModelColor">
-                    </label>
+                    <div class="color-setting">
+                        <span id="redModelColor-label">Red Model Color</span>
+                        <input type="color" name="redModelColor" aria-labelledby="redModelColor-label">
+                    </div>
+                    <div class="color-setting">
+                        <span id="blueModelColor-label">Blue Model Color</span>
+                        <input type="color" name="blueModelColor" aria-labelledby="blueModelColor-label">
+                    </div>
                     <label>Transparency
                         <input type="range" name="modelTintTransparency" min="0" max="100">
                         <span class="range-value" aria-hidden="true"></span>

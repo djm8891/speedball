@@ -26,7 +26,8 @@
     const HUD_DEFAULTS = {
         // Aim
         aimPreview: false,
-        playerTrajectories: false,
+        enemyTrajectories: false,
+        teamTrajectories: false,
         impactDotColor: '#ffffff',
         impactDotSize: 6,
         trajectoryArcColor: '#ffffff',
@@ -72,6 +73,8 @@
         const saved = JSON.parse(localStorage.getItem(HUD_SETTINGS_STORAGE_KEY)) || {};
         const legacy = {
             aimPreview: saved.impactDot === true || saved.trajectoryArc === true,
+            enemyTrajectories: saved.playerTrajectories,
+            teamTrajectories: saved.playerTrajectories,
             enemyBoxes: saved.boxes,
             enemyNames: saved.showNames,
             teamBoxes: saved.boxes !== false && saved.showTeam !== false,
@@ -490,8 +493,12 @@
                         <input type="checkbox" name="aimPreview" aria-labelledby="aimPreview-label">
                     </div>
                     <div class="setting-row">
-                        <span id="playerTrajectories-label">Player Trajectories</span>
-                        <input type="checkbox" name="playerTrajectories" aria-labelledby="playerTrajectories-label">
+                        <span id="enemyTrajectories-label">Enemy Trajectories</span>
+                        <input type="checkbox" name="enemyTrajectories" aria-labelledby="enemyTrajectories-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="teamTrajectories-label">Team Trajectories</span>
+                        <input type="checkbox" name="teamTrajectories" aria-labelledby="teamTrajectories-label">
                     </div>
                     <div class="setting-row">
                         <span id="impactDotColor-label">Impact Dot Color</span>
@@ -910,7 +917,7 @@
             }
         });
         analytics.sync();
-        if (settings.aimPreview || settings.playerTrajectories) loadImpactDotRuntime();
+        if (settings.aimPreview || hasPlayerTrajectories()) loadImpactDotRuntime();
 
         for (const input of controls) {
             const key = input.name;
@@ -932,7 +939,7 @@
                     analytics.sync();
                     keepOnScreen();
                 }
-                if ((key === 'aimPreview' || key === 'playerTrajectories') && input.checked) loadImpactDotRuntime();
+                if (['aimPreview', 'enemyTrajectories', 'teamTrajectories'].includes(key) && input.checked) loadImpactDotRuntime();
                 if (['modelTint', 'selfChams', 'redModelColor', 'blueModelColor', 'modelTintTransparency'].includes(key)) {
                     refreshChamColors();
                 }
@@ -1652,7 +1659,7 @@ if (sblModelTintStrength < 1.0) {
         record.time = performance.now();
 
         if (character.isLocal) entry.local = record;
-        if (character.isLocal ? settings.aimPreview : settings.playerTrajectories) {
+        if (character.isLocal ? settings.aimPreview : hasPlayerTrajectories()) {
             record.impactPose = pose;
             record.impactState = state;
         }
@@ -1894,6 +1901,10 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.restore();
     }
 
+    function hasPlayerTrajectories() {
+        return settings.enemyTrajectories || settings.teamTrajectories;
+    }
+
     async function loadImpactDotRuntime() {
         if (impactDotRuntimeRequested) return;
         impactDotRuntimeRequested = true;
@@ -1925,7 +1936,7 @@ if (sblModelTintStrength < 1.0) {
 
             cameraPrototype.aimRay = function (field, targets, targetCount) {
                 const result = Reflect.apply(nativeAimRay, this, arguments);
-                if ((settings.aimPreview || settings.playerTrajectories) &&
+                if ((settings.aimPreview || hasPlayerTrajectories()) &&
                     this.cam?.isPerspectiveCamera && typeof field?.segHit === 'function') {
                     impactAimByCamera.set(this.cam, { field, targets, targetCount });
                 }
@@ -2167,8 +2178,9 @@ if (sblModelTintStrength < 1.0) {
         const now = performance.now();
         const local = entry.local;
         const counterEnabled = settings.enemyCounter || settings.teamCounter;
+        const playerTrajectoriesEnabled = hasPlayerTrajectories();
         const overlayEnabled = settings.enemyBoxes || settings.enemyNames ||
-            settings.teamBoxes || settings.teamNames || counterEnabled || settings.aimPreview || settings.playerTrajectories;
+            settings.teamBoxes || settings.teamNames || counterEnabled || settings.aimPreview || playerTrajectoriesEnabled;
 
         if (
             !overlayEnabled ||
@@ -2189,7 +2201,7 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.clearRect(0, 0, width, height);
 
         const localIsBlue = Number(local.character.team) === 1;
-        const trajectoryField = settings.playerTrajectories && impactDotRuntime
+        const trajectoryField = playerTrajectoriesEnabled && impactDotRuntime
             ? impactAimByCamera.get(camera)?.field
             : null;
         const trajectoryScreen = trajectoryField ? camera.position.clone() : null;
@@ -2217,7 +2229,8 @@ if (sblModelTintStrength < 1.0) {
 
             if (player.isLocal || !record.spheres) continue;
 
-            if (trajectoryField) drawOtherPlayerTrajectory(record, camera, trajectoryScreen, trajectoryField, now);
+            const showTrajectory = isTeammate ? settings.teamTrajectories : settings.enemyTrajectories;
+            if (trajectoryField && showTrajectory) drawOtherPlayerTrajectory(record, camera, trajectoryScreen, trajectoryField, now);
 
             const showBox = isTeammate ? settings.teamBoxes : settings.enemyBoxes;
             const showName = isTeammate ? settings.teamNames : settings.enemyNames;

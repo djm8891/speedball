@@ -2,6 +2,9 @@
     'use strict';
 
     const PLAYER_RECORD_EXPIRY_MS = 250;
+    const PLAYER_FREE_STANCE = 0;
+    const PLAYER_OUT_STANCE = 6;
+    const BOUNCE_STATUS = { NONE: 0, METER: 1, CHECK: 2 };
     const MAX_OVERLAY_PIXEL_RATIO = 2;
     const MIN_VERTICAL_FOV = 35;
     const MAX_VERTICAL_FOV = 110;
@@ -10,11 +13,30 @@
     const chamUniformsByMaterial = new Map();
     const chamGearVariants = new WeakMap();
     const chamGearSourceByVariant = new WeakMap();
+    const impactAimByCamera = new WeakMap();
+    // Asset hashes and exports verified against the captured and current builds.
+    const IMPACT_DOT_BUILDS = {
+        '/assets/index-C4g25ZRV.js': { camera: 'd2', ball: 'aU', step: 'bc', hit: 'cm', chop: 'eo', offAim: 'er' },
+        '/assets/index-CAcxJrwm.js': { camera: 'd2', ball: 'aU', step: 'bc', hit: 'cm', chop: 'eo', offAim: 'er' },
+        '/assets/index-Dqc_4d7w.js': { camera: 'd5', ball: 'aV', step: 'be', hit: 'cn', chop: 'es', offAim: 'ev' }
+    };
+    let impactDotRuntime = null;
+    let impactDotRuntimeRequested = false;
+    let panicModeActive = false;
     const matchTelemetry = observeMatchTelemetry();
 
     hookJerseyNameRendering();
 
     const HUD_DEFAULTS = {
+        // Aim
+        aimPreview: false,
+        enemyTrajectories: false,
+        teamTrajectories: false,
+        impactDotColor: '#ff0000',
+        impactDotSize: 6,
+        trajectoryArcColor: '#ffff00',
+        trajectoryArcWidth: 1.5,
+
         // ESP
         enemyBoxes: true,
         enemyNames: true,
@@ -24,7 +46,6 @@
         style: 'full',
         thickness: 2,
 
-        // Colors
         redteam: '#ffff00',
         blueteam: '#00ffff',
         botNameColor: '#ff69b4',
@@ -48,40 +69,54 @@
 
         // Settings
         showAnalytics: true,
-        menuShortcut: 'key:Ctrl+F10'
+        menuShortcut: 'key:Ctrl+F8',
+        panicShortcut: 'key:Ctrl+F10'
     };
 
     const settings = { ...HUD_DEFAULTS };
 
     try {
         const saved = JSON.parse(localStorage.getItem(HUD_SETTINGS_STORAGE_KEY)) || {};
+        const savedMenuShortcut = saved.menuShortcut ?? (saved.menuHotkey === 'key:Insert' ? undefined : saved.menuHotkey);
+        const menuShortcut = saved.panicShortcut === undefined && savedMenuShortcut === 'key:Ctrl+F10'
+            ? HUD_DEFAULTS.menuShortcut
+            : savedMenuShortcut;
         const legacy = {
+            aimPreview: saved.impactDot === true || saved.trajectoryArc === true,
+            enemyTrajectories: saved.playerTrajectories,
+            teamTrajectories: saved.playerTrajectories,
             enemyBoxes: saved.boxes,
             enemyNames: saved.showNames,
             teamBoxes: saved.boxes !== false && saved.showTeam !== false,
             teamNames: saved.showNames !== false && (saved.showTeamNames ?? saved.showTeam) !== false,
             enemyCounter: saved.counter,
-            teamCounter: saved.counter,
-            menuShortcut: saved.menuHotkey === 'key:Insert' ? undefined : saved.menuHotkey
+            teamCounter: saved.counter
         };
 
         for (const key of Object.keys(HUD_DEFAULTS)) {
-            const value = saved[key] ?? legacy[key];
+            const value = key === 'menuShortcut' ? menuShortcut : (saved[key] ?? legacy[key]);
 
             if (typeof value !== typeof HUD_DEFAULTS[key]) continue;
             if (key === 'style' && !['full', 'corners', 'filled'].includes(value)) continue;
-            if (['redteam', 'blueteam', 'botNameColor', 'playerNameColor', 'redModelColor', 'blueModelColor'].includes(key) &&
+            if (typeof HUD_DEFAULTS[key] === 'string' && HUD_DEFAULTS[key].startsWith('#') &&
                 !/^#[0-9a-f]{6}$/i.test(value)) continue;
             if (key === 'position' && !(value >= 0 && value <= 90)) continue;
             if (key === 'thickness' && !(value >= 1 && value <= 8)) continue;
             if (key === 'nameSize' && !(Number.isInteger(value) && value >= 10 && value <= 32)) continue;
             if (key === 'modelTintTransparency' && !(Number.isInteger(value) && value >= 0 && value <= 100)) continue;
             if (key === 'fov' && !(Number.isInteger(value) && value >= MIN_VERTICAL_FOV && value <= MAX_VERTICAL_FOV)) continue;
-            if (key === 'menuShortcut' && !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
+            if (key === 'impactDotSize' && !(Number.isInteger(value) && value >= 2 && value <= 24)) continue;
+            if (key === 'trajectoryArcWidth' && !(Number.isInteger(value * 2) && value >= 0.5 && value <= 8)) continue;
+            if ((key === 'menuShortcut' || key === 'panicShortcut') &&
+                !/^(?:key:.{1,64}|mouse:(?:[0-9]|[12][0-9]|3[01]))$/u.test(value)) continue;
 
             settings[key] = key === 'position' ? Math.max(1, value) : value;
         }
     } catch {}
+
+    if (settings.panicShortcut === settings.menuShortcut) {
+        settings.panicShortcut = settings.menuShortcut === HUD_DEFAULTS.panicShortcut ? 'key:Ctrl+F7' : HUD_DEFAULTS.panicShortcut;
+    }
 
     function hookJerseyNameRendering() {
         const context = CanvasRenderingContext2D.prototype;
@@ -234,7 +269,7 @@
                 #menu-backdrop {
                     position: fixed;
                     inset: 0;
-                    background: rgba(0, 0, 0, 0.35);
+                    background: rgba(0, 0, 0, 0.95);
                 }
                 #menu-backdrop[hidden] { display: none; }
                 #menu-button:hover { border-color: var(--theme-gold); }
@@ -408,14 +443,14 @@
                     gap: 8px;
                     padding: 7px 0;
                 }
-                #bind-hotkey {
+                .hotkey-row button {
                     padding: 5px 8px;
                     color: var(--theme-gold);
                     background: var(--theme-field);
                     border-color: var(--theme-edge);
                     overflow-wrap: anywhere;
                 }
-                #bind-hotkey:hover, #bind-hotkey[aria-pressed="true"] {
+                .hotkey-row button:hover, .hotkey-row button[aria-pressed="true"] {
                     border-color: var(--theme-gold);
                 }
                 #hotkey-status { color: var(--theme-muted); font-size: 12px; }
@@ -441,7 +476,7 @@
                     <small>ESP Plus v2.0</small>
                 </span>
                 <span class="hud-action" aria-hidden="true">
-                    <kbd id="menu-hotkey">Ctrl+F10</kbd><span class="hud-chevron"></span>
+                    <kbd id="menu-hotkey">Ctrl+F8</kbd><span class="hud-chevron"></span>
                 </span>
                 <span id="analytics-strip" hidden aria-hidden="true">
                     <span class="analytics-item"><small>FPS</small><strong id="analytics-fps">—</strong></span>
@@ -453,10 +488,10 @@
 
             <section id="panel" hidden aria-label="ESP Settings">
                 <div role="tablist" aria-label="Settings tabs">
-                    <button type="button" role="tab" id="boxes-tab"
-                        aria-controls="boxes-panel" aria-selected="true">ESP</button>
-                    <button type="button" role="tab" id="colors-tab" tabindex="-1"
-                        aria-controls="colors-panel" aria-selected="false">Colors</button>
+                    <button type="button" role="tab" id="aim-tab"
+                        aria-controls="aim-panel" aria-selected="true">Aim</button>
+                    <button type="button" role="tab" id="boxes-tab" tabindex="-1"
+                        aria-controls="boxes-panel" aria-selected="false">ESP</button>
                     <button type="button" role="tab" id="chams-tab" tabindex="-1"
                         aria-controls="chams-panel" aria-selected="false">Chams</button>
                     <button type="button" role="tab" id="counter-tab" tabindex="-1"
@@ -467,7 +502,40 @@
                         aria-controls="settings-panel" aria-selected="false">Settings</button>
                 </div>
 
-                <div role="tabpanel" id="boxes-panel" aria-labelledby="boxes-tab">
+                <div role="tabpanel" id="aim-panel" aria-labelledby="aim-tab">
+                    <div class="setting-row">
+                        <span id="aimPreview-label">Aim Preview</span>
+                        <input type="checkbox" name="aimPreview" aria-labelledby="aimPreview-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="enemyTrajectories-label">Enemy Trajectories</span>
+                        <input type="checkbox" name="enemyTrajectories" aria-labelledby="enemyTrajectories-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="teamTrajectories-label">Team Trajectories</span>
+                        <input type="checkbox" name="teamTrajectories" aria-labelledby="teamTrajectories-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="impactDotColor-label">Impact Dot Color</span>
+                        <input type="color" name="impactDotColor" aria-labelledby="impactDotColor-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="impactDotSize-label">Impact Dot Size</span>
+                        <input type="range" name="impactDotSize" aria-labelledby="impactDotSize-label" min="2" max="24">
+                        <span class="range-value" aria-hidden="true"></span>
+                    </div>
+                    <div class="setting-row">
+                        <span id="trajectoryArcColor-label">Arc Color</span>
+                        <input type="color" name="trajectoryArcColor" aria-labelledby="trajectoryArcColor-label">
+                    </div>
+                    <div class="setting-row">
+                        <span id="trajectoryArcWidth-label">Arc Line Width</span>
+                        <input type="range" name="trajectoryArcWidth" aria-labelledby="trajectoryArcWidth-label" min="0.5" max="8" step="0.5">
+                        <span class="range-value" aria-hidden="true"></span>
+                    </div>
+                </div>
+
+                <div role="tabpanel" id="boxes-panel" aria-labelledby="boxes-tab" hidden>
                     <div class="setting-row">
                         <span id="enemyBoxes-label">Enemy Boxes</span>
                         <input type="checkbox" name="enemyBoxes" aria-labelledby="enemyBoxes-label">
@@ -502,9 +570,6 @@
                         <input type="range" name="thickness" aria-labelledby="thickness-label" min="1" max="8">
                         <span class="range-value" aria-hidden="true"></span>
                     </div>
-                </div>
-
-                <div role="tabpanel" id="colors-panel" aria-labelledby="colors-tab" hidden>
                     <div class="setting-row">
                         <span id="redteam-label">Red Team Color</span>
                         <input type="color" name="redteam" aria-labelledby="redteam-label">
@@ -583,7 +648,12 @@
                     <div class="hotkey-row">
                         <span id="hotkey-label">Menu Hotkey</span>
                         <button type="button" id="bind-hotkey" aria-pressed="false"
-                            aria-labelledby="hotkey-label bind-hotkey">Ctrl+F10</button>
+                            aria-labelledby="hotkey-label bind-hotkey">Ctrl+F8</button>
+                    </div>
+                    <div class="hotkey-row">
+                        <span id="panic-hotkey-label">Panic Mode</span>
+                        <button type="button" id="bind-panic-hotkey" aria-pressed="false"
+                            aria-labelledby="panic-hotkey-label bind-panic-hotkey">Ctrl+F10</button>
                     </div>
                     <div id="hotkey-status" role="status"></div>
                     <footer>
@@ -600,14 +670,17 @@
         const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
         const controls = root.querySelectorAll('input, select');
         const configStatus = root.getElementById('config-status');
-        const hotkeyButton = root.getElementById('bind-hotkey');
+        const shortcutButtons = {
+            menuShortcut: root.getElementById('bind-hotkey'),
+            panicShortcut: root.getElementById('bind-panic-hotkey')
+        };
         const hotkeyBadge = root.getElementById('menu-hotkey');
         const hotkeyStatus = root.getElementById('hotkey-status');
         const backdrop = root.getElementById('menu-backdrop');
         const capturedMouseButtons = new Set();
         const capturedKeys = new Set();
 
-        let bindingHotkey = false;
+        let bindingHotkey = null;
         let pendingModifier = null;
         let focusedBeforeMenu = null;
         let pointerBeforeMenu = null;
@@ -697,10 +770,10 @@
                 return;
             }
 
-            bindingHotkey = false;
+            bindingHotkey = null;
             pendingModifier = null;
             hotkeyStatus.textContent = '';
-            syncHotkey();
+            syncHotkeys();
 
             const previousFocus = focusedBeforeMenu;
             const previousPointer = pointerBeforeMenu;
@@ -729,7 +802,22 @@
         }
 
         function toggle() {
-            setMenuOpen(panel.hidden);
+            if (!panicModeActive) setMenuOpen(panel.hidden);
+        }
+
+        function togglePanicMode() {
+            panicModeActive = !panicModeActive;
+            if (panicModeActive) {
+                if (!panel.hidden) setMenuOpen(false);
+                host.style.display = 'none';
+                hidePlayerOverlay();
+                if (activeOverlayScene) applyVerticalFovOverride(activeOverlayScene, activeOverlayScene.camera);
+            } else {
+                host.style.display = '';
+                keepOnScreen();
+            }
+            refreshChamColors();
+            analytics.sync();
         }
 
         document.addEventListener('pointerlockchange', event => {
@@ -801,7 +889,10 @@
         });
 
         function showRangeValue(input) {
-            const suffix = { position: '%', nameSize: ' px', fov: '°', modelTintTransparency: '%' };
+            const suffix = {
+                position: '%', nameSize: ' px', fov: '°', impactDotSize: ' px',
+                trajectoryArcWidth: ' px', modelTintTransparency: '%'
+            };
             const display = input.value + (suffix[input.name] ?? '');
             input.nextElementSibling.textContent = display;
             input.setAttribute('aria-valuetext', display);
@@ -823,8 +914,7 @@
             } catch {}
         }
 
-        function hotkeyLabel() {
-            const binding = settings.menuShortcut;
+        function hotkeyLabel(binding) {
             if (binding.startsWith('mouse:')) {
                 const index = Number(binding.slice(6));
                 const labels = ['Left Click', 'Middle Click', 'Right Click', 'Mouse Back', 'Mouse Forward'];
@@ -835,32 +925,43 @@
             return code === ' ' ? 'Space' : code.replace(/(^|\+)(?:Key|Digit)([A-Z0-9])$/, '$1$2');
         }
 
-        function syncHotkey() {
-            const label = hotkeyLabel();
-            hotkeyBadge.textContent = label;
-            hotkeyButton.textContent = bindingHotkey ? 'Cancel' : label;
-            hotkeyButton.setAttribute('aria-pressed', String(bindingHotkey));
+        function syncHotkeys() {
+            hotkeyBadge.textContent = hotkeyLabel(settings.menuShortcut);
+            for (const [key, shortcutButton] of Object.entries(shortcutButtons)) {
+                const isBinding = bindingHotkey === key;
+                shortcutButton.textContent = isBinding ? 'Cancel' : hotkeyLabel(settings[key]);
+                shortcutButton.setAttribute('aria-pressed', String(isBinding));
+            }
         }
 
         function finishHotkeyBinding(binding) {
-            bindingHotkey = false;
             pendingModifier = null;
-            settings.menuShortcut = binding;
+            const otherKey = bindingHotkey === 'menuShortcut' ? 'panicShortcut' : 'menuShortcut';
+            if (settings[otherKey] === binding) {
+                hotkeyStatus.textContent = 'That shortcut is in use. Press a different key or mouse button.';
+                keepOnScreen();
+                return;
+            }
+
+            settings[bindingHotkey] = binding;
+            bindingHotkey = null;
             hotkeyStatus.textContent = '';
-            syncHotkey();
+            syncHotkeys();
             saveSettings();
             keepOnScreen();
         }
 
-        hotkeyButton.addEventListener('click', () => {
-            bindingHotkey = !bindingHotkey;
-            pendingModifier = null;
-            hotkeyStatus.textContent = bindingHotkey ? 'Press a key, key combination, or mouse button.' : '';
-            syncHotkey();
-            keepOnScreen();
-        });
+        for (const [key, shortcutButton] of Object.entries(shortcutButtons)) {
+            shortcutButton.addEventListener('click', () => {
+                bindingHotkey = bindingHotkey === key ? null : key;
+                pendingModifier = null;
+                hotkeyStatus.textContent = bindingHotkey ? 'Press a key, key combination, or mouse button.' : '';
+                syncHotkeys();
+                keepOnScreen();
+            });
+        }
 
-        syncHotkey();
+        syncHotkeys();
 
         const analytics = createHudAnalytics(root, button => {
             nativeStatsClickTarget = button;
@@ -872,6 +973,7 @@
             }
         });
         analytics.sync();
+        if (settings.aimPreview || hasPlayerTrajectories()) loadImpactDotRuntime();
 
         for (const input of controls) {
             const key = input.name;
@@ -893,6 +995,7 @@
                     analytics.sync();
                     keepOnScreen();
                 }
+                if (['aimPreview', 'enemyTrajectories', 'teamTrajectories'].includes(key) && input.checked) loadImpactDotRuntime();
                 if (['modelTint', 'selfChams', 'redModelColor', 'blueModelColor', 'modelTintTransparency'].includes(key)) {
                     refreshChamColors();
                 }
@@ -914,10 +1017,10 @@
             controls.forEach(syncControl);
             analytics.sync();
             refreshChamColors();
-            bindingHotkey = false;
+            bindingHotkey = null;
             pendingModifier = null;
             hotkeyStatus.textContent = '';
-            syncHotkey();
+            syncHotkeys();
             configStatus.textContent = 'Defaults restored.';
             keepOnScreen();
         });
@@ -953,6 +1056,11 @@
             return `key:${parts.join('+')}`;
         }
 
+        function hotkeyAction(binding, allowMenu = true) {
+            if (settings.panicShortcut === binding) return togglePanicMode;
+            return allowMenu && !panicModeActive && settings.menuShortcut === binding ? toggle : null;
+        }
+
         function moveMenuFocus(event) {
             const focusable = [button, ...panel.querySelectorAll('button, input, select')]
                 .filter(element => element.tabIndex >= 0 && !element.disabled && element.getClientRects().length);
@@ -985,10 +1093,11 @@
                 const target = event.composedPath()[0];
                 const editing = target?.isContentEditable || target?.matches?.('input, textarea, select');
 
-                if (settings.menuShortcut === binding && (!panel.hidden || !editing)) {
+                const action = hotkeyAction(binding, !panel.hidden || !editing);
+                if (action) {
                     capturedKeys.add(code);
                     consumeHotkeyEvent(event);
-                    toggle();
+                    action();
                     return;
                 }
             }
@@ -1022,17 +1131,18 @@
 
             const path = event.composedPath();
             const binding = `mouse:${event.button}`;
+            const action = !path.includes(host) && hotkeyAction(binding);
 
             if (bindingHotkey) {
-                if (path.includes(hotkeyButton) && event.button === 0) return;
+                if (event.button === 0 && Object.values(shortcutButtons).some(shortcutButton => path.includes(shortcutButton))) return;
 
                 capturedMouseButtons.add(event.button);
                 consumeHotkeyEvent(event);
                 finishHotkeyBinding(binding);
-            } else if (!path.includes(host) && settings.menuShortcut === binding) {
+            } else if (action) {
                 capturedMouseButtons.add(event.button);
                 consumeHotkeyEvent(event);
-                toggle();
+                action();
             } else if (!panel.hidden && !isHudInput(event)) {
                 capturedMouseButtons.add(event.button);
                 consumeHotkeyEvent(event);
@@ -1059,7 +1169,7 @@
         window.addEventListener('pointerdown', event => {
             if (event.pointerType === 'mouse') capturedMouseButtons.delete(event.button);
             const isMouseHotkey = event.pointerType === 'mouse' &&
-                settings.menuShortcut === `mouse:${event.button}` && !isHudInput(event);
+                hotkeyAction(`mouse:${event.button}`) && !isHudInput(event);
 
             if (isMouseHotkey || (!panel.hidden && !isHudInput(event))) {
                 // Let the corresponding mousedown reach the hotkey handler.
@@ -1102,18 +1212,34 @@
         let matchId = null;
         let localSlot = null;
         let ping = null;
+        let localWeaponModifiers = null;
+        let counterMatch = null;
         const botNames = new Map();
         const state = {
             get value() { return board?.isConnected ? ping : null; },
+            get counterMatch() { return board?.isConnected ? counterMatch : null; },
             getBotName(slot) { return board?.isConnected ? botNames.get(slot) ?? null : null; },
+            getWeaponModifiers(slot) {
+                return board?.isConnected && localSlot >= 0 && slot === localSlot ? localWeaponModifiers : null;
+            },
             onUpdate: null
         };
 
+        function readWeaponModifiers(mods) {
+            localWeaponModifiers = {
+                speed: Number.isFinite(mods?.speed) && mods.speed > 0 ? mods.speed : 1,
+                first: Number.isFinite(mods?.first) && mods.first > 0 ? mods.first : 1
+            };
+        }
+
         function readRoster(roster) {
             botNames.clear();
+            counterMatch.slots.clear();
 
             for (const player of roster) {
-                if (player?.bot === true && Number.isInteger(player.slot) && player.slot >= 0) {
+                if (!Number.isInteger(player?.slot) || player.slot < 0) continue;
+                counterMatch.slots.add(player.slot);
+                if (player.bot === true) {
                     botNames.set(player.slot, typeof player.name === 'string' ? player.name.trim().toUpperCase() : '');
                 }
             }
@@ -1141,10 +1267,17 @@
                         board = currentBoard;
                         matchId = message.matchId;
                         localSlot = message.slot;
+                        counterMatch = { slots: new Set() };
                         publish(null);
                     }
 
-                    if (currentBoard) readRoster(message.roster);
+                    if (currentBoard) {
+                        readRoster(message.roster);
+                        readWeaponModifiers(message.mods);
+                    }
+                } else if (board?.isConnected && localSlot >= 0 &&
+                    (message?.t === 'mods' || (message?.t === 'build' && message.mods))) {
+                    readWeaponModifiers(message.mods);
                 } else if (board?.isConnected && message?.t === 'roster' && Array.isArray(message.roster)) {
                     readRoster(message.roster);
                 } else if (board?.isConnected && localSlot >= 0 &&
@@ -1276,9 +1409,10 @@
 
         return {
             sync() {
-                strip.hidden = !settings.showAnalytics;
+                const showAnalytics = settings.showAnalytics && !panicModeActive;
+                strip.hidden = !showAnalytics;
 
-                if (settings.showAnalytics) {
+                if (showAnalytics) {
                     matchTelemetry.onUpdate = updatePing;
                     updatePing(matchTelemetry.value);
                     if (animation === null) animation = requestAnimationFrame(sample);
@@ -1302,7 +1436,7 @@
     }
 
     function getChamTintStrength(isLocal) {
-        return settings.modelTint && (!isLocal || settings.selfChams)
+        return !panicModeActive && settings.modelTint && (!isLocal || settings.selfChams)
             ? (100 - settings.modelTintTransparency) / 100
             : 0;
     }
@@ -1398,7 +1532,7 @@ if (sblModelTintStrength < 1.0) {
 
         const isBlue = Number(character.team) === 1;
         const isLocal = Boolean(character.isLocal);
-        const tintPlayer = settings.modelTint && (!isLocal || settings.selfChams);
+        const tintPlayer = !panicModeActive && settings.modelTint && (!isLocal || settings.selfChams);
         if (tintPlayer) {
             attachChamShader(character.rigged?.body?.material, isBlue, isLocal);
             attachChamShader(character.bodyMat, isBlue, isLocal);
@@ -1502,7 +1636,7 @@ if (sblModelTintStrength < 1.0) {
     function applyVerticalFovOverride(entry, camera) {
         if (!camera.isPerspectiveCamera || !Number.isFinite(camera.fov)) return;
 
-        if (!settings.fovOverride) {
+        if (panicModeActive || !settings.fovOverride) {
             if (entry.appliedFov === null) return;
 
             if (camera.fov === entry.appliedFov && camera.fov !== entry.nativeFov) {
@@ -1533,6 +1667,8 @@ if (sblModelTintStrength < 1.0) {
             entry = {
                 camera: character.deps.view,
                 players: new Set(),
+                counterPlayers: new Map(),
+                counterMatch: null,
                 local: null,
                 nativeFov: null,
                 appliedFov: null
@@ -1593,12 +1729,54 @@ if (sblModelTintStrength < 1.0) {
         record.slot = state.id;
         record.alive = state.alive === 1 || state.alive === true;
         record.time = performance.now();
+        updateCounterPlayer(entry, state, Number(character.team) === 1);
 
         if (character.isLocal) {
             entry.local = record;
+            record.previewReadyStance = record.alive && (Boolean(state.sprint) ||
+                (record.previewReadyStance && state.st === PLAYER_FREE_STANCE && state.carry > 0.35));
+        }
+        if (character.isLocal ? settings.aimPreview : hasPlayerTrajectories()) {
+            record.impactPose = pose;
+            record.impactState = state;
         }
 
         attachPlayerChamTint(character);
+    }
+
+    function updateCounterPlayer(entry, state, isBlueTeam) {
+        const counterMatch = matchTelemetry.counterMatch;
+        if (entry.counterMatch !== counterMatch) {
+            entry.counterPlayers.clear();
+            entry.counterMatch = counterMatch;
+        }
+
+        const slot = state.id;
+        if (!Number.isInteger(slot) || slot < 0) return;
+
+        const bouncePending = state.bnc === BOUNCE_STATUS.METER || state.bnc === BOUNCE_STATUS.CHECK;
+        if (state.alive === 1 || state.alive === true || bouncePending) {
+            entry.counterPlayers.set(slot, isBlueTeam);
+        } else if ((state.alive === 0 || state.alive === false) &&
+            state.st === PLAYER_OUT_STANCE && state.bnc === BOUNCE_STATUS.NONE) {
+            entry.counterPlayers.delete(slot);
+        }
+    }
+
+    function countRemainingPlayers(entry, localIsBlue) {
+        let team = 0;
+        let enemies = 0;
+        const roster = entry.counterMatch?.slots;
+        for (const [slot, isBlueTeam] of entry.counterPlayers) {
+            if (roster && !roster.has(slot)) {
+                entry.counterPlayers.delete(slot);
+            } else if (isBlueTeam === localIsBlue) {
+                team++;
+            } else {
+                enemies++;
+            }
+        }
+        return { team, enemies };
     }
 
     function hidePlayerOverlay() {
@@ -1835,12 +2013,335 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.restore();
     }
 
+    function hasPlayerTrajectories() {
+        return settings.enemyTrajectories || settings.teamTrajectories;
+    }
+
+    async function loadImpactDotRuntime() {
+        if (impactDotRuntimeRequested) return;
+        impactDotRuntimeRequested = true;
+
+        const scripts = Array.from(document.querySelectorAll('script[type="module"][src]'));
+        const source = scripts.map(script => new URL(script.src, location.href)).find(
+            url => url.origin === location.origin && Object.hasOwn(IMPACT_DOT_BUILDS, url.pathname)
+        );
+        if (!source) {
+            console.warn('[SpeedBall HUD] Impact Dot is unavailable on this game build.');
+            return;
+        }
+
+        try {
+            const game = await import(source.href);
+            const exports = IMPACT_DOT_BUILDS[source.pathname];
+            const cameraPrototype = game[exports.camera]?.prototype;
+            const nativeAimRay = cameraPrototype?.aimRay;
+            const ball = game[exports.ball];
+            const hit = game[exports.hit];
+            const step = game[exports.step];
+            if (typeof nativeAimRay !== 'function' || typeof step !== 'function' ||
+                !Number.isFinite(ball?.ballSpeed) || !Number.isFinite(ball?.maxBallLife) ||
+                !Number.isFinite(game.X) || game.X <= 0 ||
+                !Number.isInteger(hit?.SOLID) || !Number.isInteger(hit?.GROUND) ||
+                typeof game.ar !== 'function' || typeof game[exports.offAim] !== 'function') {
+                throw new Error('Unexpected projectile exports');
+            }
+
+            cameraPrototype.aimRay = function (field, targets, targetCount) {
+                const result = Reflect.apply(nativeAimRay, this, arguments);
+                if ((settings.aimPreview || hasPlayerTrajectories()) &&
+                    this.cam?.isPerspectiveCamera && typeof field?.segHit === 'function') {
+                    impactAimByCamera.set(this.cam, { field, targets, targetCount });
+                }
+                return result;
+            };
+            impactDotRuntime = {
+                ball, hit, step,
+                stepSeconds: game.X,
+                scaleMuzzle: game.ar,
+                isMuzzleOffAim: game[exports.offAim],
+                chopSpeed: game[exports.chop]?.speed ?? 1
+            };
+        } catch (error) {
+            console.warn('[SpeedBall HUD] Could not initialize Impact Dot.', error);
+        }
+    }
+
+    function isPreviewPointVisible(point, eye, field, tolerance = 0.07) {
+        const cover = field.segHit(eye[12], eye[13], eye[14], point.x, point.y, point.z);
+        return !cover || (1 - cover.t) * Math.hypot(point.x - eye[12], point.y - eye[13], point.z - eye[14]) <= tolerance;
+    }
+
+    function makeVisiblePlayerCollision(targets, count, eye, field) {
+        const point = {};
+        return (_ball, ax, ay, az, bx, by, bz, hit) => {
+            const dx = bx - ax, dy = by - ay, dz = bz - az;
+            const lengthSquared = dx * dx + dy * dy + dz * dz;
+            if (lengthSquared <= 0) return false;
+
+            let first = 1;
+            for (let target = 0; target < count; target++) {
+                const spheres = targets[target];
+                if (!spheres) continue;
+                for (let offset = 0; offset + 3 < spheres.length; offset += 4) {
+                    const x = ax - spheres[offset], y = ay - spheres[offset + 1], z = az - spheres[offset + 2];
+                    const radius = spheres[offset + 3];
+                    if (!(radius > 0 && radius < 2)) continue;
+
+                    const along = x * dx + y * dy + z * dz;
+                    const outside = x * x + y * y + z * z - radius * radius;
+                    const discriminant = along * along - lengthSquared * outside;
+                    if (discriminant < 0 || (outside > 0 && along >= 0)) continue;
+                    const t = Math.max(0, (-along - Math.sqrt(discriminant)) / lengthSquared);
+                    if (!(t < first)) continue;
+
+                    point.x = ax + dx * t;
+                    point.y = ay + dy * t;
+                    point.z = az + dz * t;
+                    if (!isPreviewPointVisible(point, eye, field, 0)) continue;
+
+                    first = t;
+                    hit.t = t;
+                    hit.target = target;
+                    hit.sphere = offset / 4;
+                }
+            }
+            return first < 1;
+        };
+    }
+
+    function predictImpact(local, camera, aim, modifiers, runtime) {
+        const { field, targets, targetCount } = aim;
+        const pose = local.impactPose;
+        const state = local.impactState;
+        if (!pose?.muzzle || !pose.gunDir || !pose.head || !state || state.frozen || state.bnc) return null;
+
+        // The native pose keeps a separate aimed muzzle before applying the sprint carry pose.
+        const previewReadyStance = local.previewReadyStance;
+        const muzzle = previewReadyStance ? (pose.aimedMuzzle ?? pose.muzzle) : pose.muzzle;
+        const origin = runtime.scaleMuzzle(field, state.x, state.z, muzzle, {});
+        const pocket = pose.pocket;
+        if (pocket && field.segHit(pocket.x, pocket.y, pocket.z, muzzle.x, muzzle.y, muzzle.z)) return null;
+
+        const useMuzzleDirection = !previewReadyStance && (state.carry > 0.35 || runtime.isMuzzleOffAim(state, field, pose));
+        const pitchCosine = Math.cos(state.aimPitch);
+        const direction = useMuzzleDirection ? pose.gunDir : {
+            x: Math.sin(state.aimYaw) * pitchCosine,
+            y: Math.sin(state.aimPitch),
+            z: Math.cos(state.aimYaw) * pitchCosine
+        };
+        const firstShotMultiplier = state.pullGap + runtime.stepSeconds >= 0.6 ? modifiers.first : 1;
+        const speed = runtime.ball.ballSpeed * modifiers.speed * firstShotMultiplier *
+            (state.chop > 0 ? runtime.chopSpeed : 1);
+        const velocity = {
+            x: direction.x * speed + (previewReadyStance ? 0 : state.vx),
+            y: direction.y * speed,
+            z: direction.z * speed + (previewReadyStance ? 0 : state.vz)
+        };
+
+        // Use only the current aim candidates supplied by the game for the preview.
+        const eye = camera.matrixWorld.elements;
+        const playerCollision = Number.isInteger(runtime.hit.PLAYER) &&
+            targets && Number.isInteger(targetCount) && targetCount > 0
+            ? makeVisiblePlayerCollision(targets, Math.min(targetCount, targets.length), eye, field)
+            : null;
+        return simulateTrajectory(origin, velocity, eye, field, runtime, playerCollision);
+    }
+
+    function simulateTrajectory(origin, velocity, eye, field, runtime, playerCollision = null) {
+        const preview = {
+            id: 0, life: 0, alive: true, bounces: 0,
+            x: origin.x, y: origin.y, z: origin.z,
+            vx: velocity.x, vy: velocity.y, vz: velocity.z
+        };
+        if (!Number.isFinite(preview.x + preview.y + preview.z + preview.vx + preview.vy + preview.vz)) return null;
+
+        const impact = {};
+        const trajectory = [origin];
+        const maxSteps = Math.ceil(runtime.ball.maxBallLife / runtime.stepSeconds);
+        let endVisible = false;
+        let playerImpact = null;
+        for (let tick = 0; tick < maxSteps; tick++) {
+            // Retain the final flight segment even when its start falls between display samples.
+            const x = preview.x, y = preview.y, z = preview.z;
+            const stopped = runtime.step(preview, field, runtime.stepSeconds, playerCollision, impact);
+            if (stopped && impact.kind !== runtime.hit.GONE) {
+                const playerHit = playerCollision && impact.kind === runtime.hit.PLAYER;
+                const surfaceHit = impact.kind === runtime.hit.SOLID || impact.kind === runtime.hit.GROUND;
+                if (playerHit || surfaceHit) {
+                    const previous = trajectory[trajectory.length - 1];
+                    if (previous.x !== x || previous.y !== y || previous.z !== z) trajectory.push({ x, y, z });
+                    trajectory.push(impact);
+                    endVisible = isPreviewPointVisible(impact, eye, field, playerHit ? 0 : 0.07);
+                    if (playerHit && endVisible) playerImpact = impact;
+                }
+                break;
+            }
+
+            if (tick % 2 === 0 || stopped || tick === maxSteps - 1) {
+                trajectory.push({ x: preview.x, y: preview.y, z: preview.z });
+            }
+            if (stopped) break;
+        }
+
+        const visibleTrajectory = trajectory.map(sample =>
+            (sample === impact ? endVisible : isPreviewPointVisible(sample, eye, field, 0)) ? sample : null
+        );
+        const lastVisible = visibleTrajectory.findLastIndex(Boolean);
+        if (lastVisible >= 0 && lastVisible < trajectory.length - 1) {
+            let visible = trajectory[lastVisible];
+            let hidden = trajectory[lastVisible + 1];
+            for (let step = 0; step < 7; step++) {
+                const middle = {
+                    x: (visible.x + hidden.x) / 2,
+                    y: (visible.y + hidden.y) / 2,
+                    z: (visible.z + hidden.z) / 2
+                };
+                if (isPreviewPointVisible(middle, eye, field, 0)) visible = middle;
+                else hidden = middle;
+            }
+            visibleTrajectory[lastVisible + 1] = visible;
+        }
+        return { playerImpact, trajectory: visibleTrajectory };
+    }
+
+    function projectImpactPreviewPoint(point, camera, screen) {
+        screen.set(point.x, point.y, point.z).project(camera);
+        return Number.isFinite(screen.x) && Number.isFinite(screen.y) && Math.abs(screen.z) <= 1;
+    }
+
+    function drawTrajectoryDepthBoundary(start, end, camera, screen) {
+        const view = camera.matrixWorldInverse.elements;
+        const startDepth = -(view[2] * start.x + view[6] * start.y + view[10] * start.z + view[14]);
+        const endDepth = -(view[2] * end.x + view[6] * end.y + view[10] * end.z + view[14]);
+        const limit = endDepth < camera.near ? camera.near : camera.far;
+        const t = (limit - startDepth) / (endDepth - startDepth);
+        if (!(t > 0 && t <= 1)) return;
+
+        screen.set(start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t,
+            start.z + (end.z - start.z) * t).project(camera);
+        if (Number.isFinite(screen.x) && Number.isFinite(screen.y)) {
+            overlayContext.lineTo((screen.x + 1) * width / 2, (1 - screen.y) * height / 2);
+        }
+    }
+
+    function drawTrajectoryArc(trajectory, camera, screen) {
+        overlayContext.save();
+        overlayContext.lineCap = 'round';
+        overlayContext.lineJoin = 'round';
+        overlayContext.beginPath();
+        let previous = null;
+        for (const point of trajectory) {
+            if (!point || !projectImpactPreviewPoint(point, camera, screen)) {
+                if (point && previous) drawTrajectoryDepthBoundary(previous, point, camera, screen);
+                previous = null;
+                continue;
+            }
+
+            const x = (screen.x + 1) * width / 2;
+            const y = (1 - screen.y) * height / 2;
+            if (previous) overlayContext.lineTo(x, y);
+            else overlayContext.moveTo(x, y);
+            previous = point;
+        }
+
+        overlayContext.strokeStyle = '#171717';
+        overlayContext.lineWidth = settings.trajectoryArcWidth + 1.5;
+        overlayContext.stroke();
+        overlayContext.strokeStyle = settings.trajectoryArcColor;
+        overlayContext.lineWidth = settings.trajectoryArcWidth;
+        overlayContext.stroke();
+        overlayContext.restore();
+    }
+
+    function drawOtherPlayerTrajectory(record, camera, screen, field, now) {
+        const pose = record.impactPose;
+        const state = record.impactState;
+        const character = record.character;
+        if (character.visible === false || character.root?.visible === false || !pose?.muzzle || !pose.gunDir || !state) return;
+
+        const runtime = impactDotRuntime;
+        const eye = camera.matrixWorld.elements;
+        const origin = Number.isFinite(state.x) && Number.isFinite(state.z)
+            ? runtime.scaleMuzzle(field, state.x, state.z, pose.muzzle, {})
+            : pose.muzzle;
+        if (!Number.isFinite(origin.x + origin.y + origin.z) ||
+            !isPreviewPointVisible(origin, eye, field, 0)) {
+            record.trajectoryPreview = null;
+            return;
+        }
+
+        const previous = record.trajectoryPreview;
+        if (!previous || previous.field !== field || now - previous.time >= 1000 / 30) {
+            const direction = pose.gunDir;
+            const length = Math.hypot(direction.x, direction.y, direction.z);
+            if (!(length > 0 && Number.isFinite(length))) return;
+
+            // Use the rendered marker direction and stock speed for other players.
+            const speed = runtime.ball.ballSpeed / length;
+            const velocity = {
+                x: direction.x * speed + (Number.isFinite(state.vx) ? state.vx : 0),
+                y: direction.y * speed,
+                z: direction.z * speed + (Number.isFinite(state.vz) ? state.vz : 0)
+            };
+            record.trajectoryPreview = { field, time: now, result: simulateTrajectory(origin, velocity, eye, field, runtime) };
+        }
+
+        const result = record.trajectoryPreview.result;
+        if (result) drawTrajectoryArc(result.trajectory, camera, screen);
+    }
+
+    function drawImpactPreview(entry, local, camera, now) {
+        const aim = impactAimByCamera.get(camera);
+        const modifiers = matchTelemetry.getWeaponModifiers(local.slot);
+        if (!local.alive || !impactDotRuntime || !aim || !modifiers) {
+            entry.impactPreview = null;
+            return;
+        }
+
+        // Sample the trajectory at up to 30 Hz, then project it with the current camera every frame.
+        const previous = entry.impactPreview;
+        if (!previous || previous.field !== aim.field || previous.modifiers !== modifiers ||
+            previous.previewReadyStance !== local.previewReadyStance ||
+            now - previous.time >= 1000 / 30) {
+            entry.impactPreview = {
+                field: aim.field,
+                modifiers,
+                previewReadyStance: local.previewReadyStance,
+                time: now,
+                result: predictImpact(local, camera, aim, modifiers, impactDotRuntime)
+            };
+        }
+        const result = entry.impactPreview.result;
+        if (!result) return;
+
+        const screen = camera.position.clone();
+        drawTrajectoryArc(result.trajectory, camera, screen);
+        if (!result.playerImpact ||
+            !projectImpactPreviewPoint(result.playerImpact, camera, screen) || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return;
+
+        overlayContext.save();
+        overlayContext.beginPath();
+        overlayContext.arc((screen.x + 1) * width / 2, (1 - screen.y) * height / 2, settings.impactDotSize / 2, 0, Math.PI * 2);
+        overlayContext.fillStyle = settings.impactDotColor;
+        overlayContext.strokeStyle = '#171717';
+        overlayContext.lineWidth = 2;
+        overlayContext.stroke();
+        overlayContext.fill();
+        overlayContext.restore();
+    }
+
     function drawPlayerOverlay(entry, renderer, camera) {
+        if (panicModeActive) {
+            hidePlayerOverlay();
+            return;
+        }
+
         const now = performance.now();
         const local = entry.local;
         const counterEnabled = settings.enemyCounter || settings.teamCounter;
+        const playerTrajectoriesEnabled = hasPlayerTrajectories();
         const overlayEnabled = settings.enemyBoxes || settings.enemyNames ||
-            settings.teamBoxes || settings.teamNames || counterEnabled;
+            settings.teamBoxes || settings.teamNames || counterEnabled || settings.aimPreview || playerTrajectoriesEnabled;
 
         if (
             !overlayEnabled ||
@@ -1861,8 +2362,10 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.clearRect(0, 0, width, height);
 
         const localIsBlue = Number(local.character.team) === 1;
-        let teamRemaining = 0;
-        let enemyRemaining = 0;
+        const trajectoryField = playerTrajectoriesEnabled && impactDotRuntime
+            ? impactAimByCamera.get(camera)?.field
+            : null;
+        const trajectoryScreen = trajectoryField ? camera.position.clone() : null;
 
         for (const record of entry.players) {
             const player = record.character;
@@ -1877,13 +2380,10 @@ if (sblModelTintStrength < 1.0) {
             const playerIsBlue = Number(player.team) === 1;
             const isTeammate = playerIsBlue === localIsBlue;
 
-            if (isTeammate) {
-                teamRemaining++;
-            } else {
-                enemyRemaining++;
-            }
-
             if (player.isLocal || !record.spheres) continue;
+
+            const showTrajectory = isTeammate ? settings.teamTrajectories : settings.enemyTrajectories;
+            if (trajectoryField && showTrajectory) drawOtherPlayerTrajectory(record, camera, trajectoryScreen, trajectoryField, now);
 
             const showBox = isTeammate ? settings.teamBoxes : settings.enemyBoxes;
             const showName = isTeammate ? settings.teamNames : settings.enemyNames;
@@ -1897,22 +2397,35 @@ if (sblModelTintStrength < 1.0) {
             if (name) drawPlayerName(name, botName !== null);
         }
 
+        if (settings.aimPreview) {
+            try {
+                drawImpactPreview(entry, local, camera, now);
+            } catch (error) {
+                entry.impactPreview = null;
+                impactDotRuntime = null;
+                console.warn('[SpeedBall HUD] Could not draw the impact preview.', error);
+            }
+        } else if (entry.impactPreview) {
+            entry.impactPreview = null;
+        }
+
         if (overlayCanvas.style.visibility !== 'visible') overlayCanvas.style.visibility = 'visible';
 
         if (!counterEnabled) return;
 
         const labels = [];
+        const remaining = countRemainingPlayers(entry, localIsBlue);
 
         if (settings.teamCounter) {
             labels.push({
-                text: `Team remaining: ${teamRemaining}`,
+                text: `Team remaining: ${remaining.team}`,
                 color: getTeamOverlayColor(localIsBlue)
             });
         }
 
         if (settings.enemyCounter) {
             labels.push({
-                text: `Enemies remaining: ${enemyRemaining}`,
+                text: `Enemies remaining: ${remaining.enemies}`,
                 color: getTeamOverlayColor(!localIsBlue)
             });
         }

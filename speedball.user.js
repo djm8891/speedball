@@ -2017,33 +2017,84 @@ if (sblModelTintStrength < 1.0) {
         return settings.enemyTrajectories || settings.teamTrajectories;
     }
 
+    function resolveImpactDotExports(game, pathname) {
+        const known = IMPACT_DOT_BUILDS[pathname];
+        if (known) {
+            return {
+                camera: game[known.camera], ball: game[known.ball], hit: game[known.hit], step: game[known.step],
+                stepSeconds: game.X, scaleMuzzle: game.ar, isMuzzleOffAim: game[known.offAim], chop: game[known.chop]
+            };
+        }
+
+        // Match the native contracts when a new bundle hash or minified export name changes.
+        const values = [...new Set(Object.values(game))];
+        const objects = values.filter(value => value && typeof value === 'object');
+        const functions = values.filter(value => typeof value === 'function');
+        const unique = (candidates, predicate) => {
+            const matches = candidates.filter(predicate);
+            return matches.length === 1 ? matches[0] : undefined;
+        };
+        const functionSources = functions.filter(fn => fn.length === 3 || fn.length === 5)
+            .map(fn => ({ fn, source: Function.prototype.toString.call(fn) }));
+        const findFunction = (arity, pattern) => unique(functionSources,
+            ({ fn, source }) => fn.length === arity && pattern(source))?.fn;
+        const hitFields = ['NONE', 'GROUND', 'SOLID', 'PLAYER', 'GONE'];
+        const stepSeconds = 1 / 60;
+
+        return {
+            camera: unique(functions, fn => typeof Object.getOwnPropertyDescriptor(fn.prototype ?? {}, 'aimRay')?.value === 'function'),
+            ball: unique(objects, value => ['ballSpeed', 'ballDrag', 'ballRadius', 'gravity', 'maxBallLife']
+                .every(key => Number.isFinite(value[key]))),
+            hit: unique(objects, value => hitFields.every(key => Number.isInteger(value[key])) &&
+                new Set(hitFields.map(key => value[key])).size === hitFields.length),
+            step: findFunction(5, source => ['.ballDrag', '.gravity', '.segHit(', '.solidNormal(', '.bounces', '.maxBallLife']
+                .every(token => source.includes(token))),
+            stepSeconds: values.includes(stepSeconds) ? stepSeconds : undefined,
+            scaleMuzzle: findFunction(5, source => ['.size', '.segHit(', '.x=', '.y=', '.z=']
+                .every(token => source.includes(token))),
+            isMuzzleOffAim: findFunction(3, source => /\{\s*return\s+[$\w]+\(\s*[$\w]+\s*,\s*[$\w]+\s*,\s*[$\w]+\s*\)\.off\s*;?\s*\}$/u.test(source)),
+            chop: unique(objects, value => ['stack', 'chance', 'time', 'spread', 'speed']
+                .every(key => Number.isFinite(value[key])))
+        };
+    }
+
     async function loadImpactDotRuntime() {
         if (impactDotRuntimeRequested) return;
         impactDotRuntimeRequested = true;
 
         const scripts = Array.from(document.querySelectorAll('script[type="module"][src]'));
-        const source = scripts.map(script => new URL(script.src, location.href)).find(
-            url => url.origin === location.origin && Object.hasOwn(IMPACT_DOT_BUILDS, url.pathname)
+        const candidates = scripts.map(script => new URL(script.src, location.href)).filter(
+            url => url.origin === location.origin && /^\/assets\/index-[A-Za-z0-9_-]+\.js$/u.test(url.pathname)
         );
+        const source = candidates.find(url => Object.hasOwn(IMPACT_DOT_BUILDS, url.pathname)) ??
+            (candidates.length === 1 ? candidates[0] : null);
         if (!source) {
-            console.warn('[SpeedBall HUD] Impact Dot is unavailable on this game build.');
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', () => {
+                    impactDotRuntimeRequested = false;
+                    if (settings.aimPreview || hasPlayerTrajectories()) loadImpactDotRuntime();
+                }, { once: true });
+                return;
+            }
+            console.warn('[SpeedBall HUD] Could not find the game bundle for Aim Preview.');
             return;
         }
 
         try {
             const game = await import(source.href);
-            const exports = IMPACT_DOT_BUILDS[source.pathname];
-            const cameraPrototype = game[exports.camera]?.prototype;
+            const { camera, ball, hit, step, stepSeconds, scaleMuzzle, isMuzzleOffAim, chop } =
+                resolveImpactDotExports(game, source.pathname);
+            const cameraPrototype = camera?.prototype;
             const nativeAimRay = cameraPrototype?.aimRay;
-            const ball = game[exports.ball];
-            const hit = game[exports.hit];
-            const step = game[exports.step];
             if (typeof nativeAimRay !== 'function' || typeof step !== 'function' ||
-                !Number.isFinite(ball?.ballSpeed) || !Number.isFinite(ball?.maxBallLife) ||
-                !Number.isFinite(game.X) || game.X <= 0 ||
+                !Number.isFinite(ball?.ballSpeed) || ball.ballSpeed <= 0 ||
+                !Number.isFinite(ball?.maxBallLife) || ball.maxBallLife <= 0 ||
+                !Number.isFinite(stepSeconds) || stepSeconds <= 0 ||
                 !Number.isInteger(hit?.SOLID) || !Number.isInteger(hit?.GROUND) ||
-                typeof game.ar !== 'function' || typeof game[exports.offAim] !== 'function') {
-                throw new Error('Unexpected projectile exports');
+                typeof scaleMuzzle !== 'function' || typeof isMuzzleOffAim !== 'function') {
+                const missing = Object.entries({ camera, ball, hit, step, stepSeconds, scaleMuzzle, isMuzzleOffAim })
+                    .filter(([, value]) => value === undefined).map(([key]) => key);
+                throw new Error(missing.length ? 'Missing projectile exports: ' + missing.join(', ') : 'Unexpected projectile exports');
             }
 
             cameraPrototype.aimRay = function (field, targets, targetCount) {
@@ -2055,14 +2106,10 @@ if (sblModelTintStrength < 1.0) {
                 return result;
             };
             impactDotRuntime = {
-                ball, hit, step,
-                stepSeconds: game.X,
-                scaleMuzzle: game.ar,
-                isMuzzleOffAim: game[exports.offAim],
-                chopSpeed: game[exports.chop]?.speed ?? 1
+                ball, hit, step, stepSeconds, scaleMuzzle, isMuzzleOffAim, chopSpeed: chop?.speed ?? 1
             };
         } catch (error) {
-            console.warn('[SpeedBall HUD] Could not initialize Impact Dot.', error);
+            console.warn('[SpeedBall HUD] Could not initialize Aim Preview for ' + source.pathname, error);
         }
     }
 

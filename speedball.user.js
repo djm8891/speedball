@@ -188,11 +188,8 @@
                 #menu-button {
                     display: block;
                     margin-left: auto;
-                    cursor: grab;
-                    touch-action: none;
                     user-select: none;
                 }
-                #menu-button:active { cursor: grabbing }
                 #panel {
                     box-sizing: border-box;
                     margin-top: 6px;
@@ -905,56 +902,20 @@
         let gamePauseWasOpen = false;
         let hudPointerReleasePending = false;
         let gamePointerStateNeedsSync = false;
-        let drag = null;
-        let suppressClick = false;
         let nativeStatsClickTarget = null;
-        let compactPosition = null;
-        let expandedPosition = null;
-
-        function place(right, top) {
-            const rect = host.getBoundingClientRect();
-            const viewport = document.documentElement;
-            const maxRight = Math.max(0, viewport.clientWidth - rect.width);
-            const maxTop = Math.max(0, viewport.clientHeight - rect.height);
-
-            host.style.right = Math.min(maxRight, Math.max(0, right)) + 'px';
-            host.style.top = Math.min(maxTop, Math.max(0, top)) + 'px';
-        }
 
         function keepOnScreen() {
-            place(parseFloat(host.style.right), parseFloat(host.style.top));
+            if (panel.hidden) {
+                host.style.right = '10px';
+                host.style.top = '10px';
+                return;
+            }
+
+            const { width, height } = host.getBoundingClientRect();
+            const viewport = document.documentElement;
+            host.style.right = Math.max(0, (viewport.clientWidth - width) / 2) + 'px';
+            host.style.top = Math.max(0, (viewport.clientHeight - height) / 2) + 'px';
         }
-
-        button.addEventListener('pointerdown', event => {
-            if (!event.isPrimary || event.button !== 0) return;
-
-            suppressClick = false;
-            drag = {
-                id: event.pointerId,
-                x: event.clientX,
-                y: event.clientY,
-                right: parseFloat(host.style.right),
-                top: parseFloat(host.style.top)
-            };
-
-            button.setPointerCapture(event.pointerId);
-        });
-
-        button.addEventListener('pointermove', event => {
-            if (!drag || event.pointerId !== drag.id) return;
-
-            const dx = event.clientX - drag.x;
-            const dy = event.clientY - drag.y;
-
-            if (!suppressClick && Math.hypot(dx, dy) < 5) return;
-
-            suppressClick = true;
-            place(drag.right - dx, drag.top + dy);
-        });
-
-        button.addEventListener('lostpointercapture', event => {
-            if (drag && event.pointerId === drag.id) drag = null;
-        });
 
         window.addEventListener('resize', keepOnScreen);
 
@@ -973,19 +934,11 @@
         }
 
         function setMenuOpen(open) {
-            const position = { right: parseFloat(host.style.right), top: parseFloat(host.style.top) };
-            if (open) compactPosition = position;
-            else expandedPosition = position;
-
             panel.hidden = !open;
             backdrop.hidden = !open;
             host.classList.toggle('hud-open', open);
             button.setAttribute('aria-expanded', String(open));
-            const viewport = document.documentElement;
-            const rect = host.getBoundingClientRect();
-            const center = { right: (viewport.clientWidth - rect.width) / 2, top: (viewport.clientHeight - rect.height) / 2 };
-            const nextPosition = open ? (expandedPosition ?? center) : (compactPosition ?? position);
-            place(nextPosition.right, nextPosition.top);
+            keepOnScreen();
             playerPreview.draw();
 
             if (open) {
@@ -1070,10 +1023,7 @@
             syncGamePointerState();
         });
 
-        button.addEventListener('click', event => {
-            if (!suppressClick || event.detail === 0) toggle();
-            suppressClick = false;
-        });
+        button.addEventListener('click', toggle);
 
         function selectTab(selectedTab) {
             for (const tab of tabs) {

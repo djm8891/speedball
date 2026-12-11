@@ -1,6 +1,10 @@
 (() => {
     'use strict';
 
+    const installationKey = Symbol.for('local.speedballlegends.esp.installed');
+    if (window[installationKey]) return;
+    Object.defineProperty(window, installationKey, { value: true });
+
     const PLAYER_RECORD_EXPIRY_MS = 250;
     const PLAYER_FREE_STANCE = 0;
     const PLAYER_OUT_STANCE = 6;
@@ -11,7 +15,9 @@
     const MAX_VERTICAL_FOV = 110;
     const HUD_SETTINGS_STORAGE_KEY = 'speedball.overlay.settings.v1';
     const jerseyNamesByCanvas = new WeakMap();
-    const chamUniformsByMaterial = new Map();
+    const chamUniformsByMaterial = new WeakMap();
+    const chamMaterialRefs = new Set();
+    const chamMaterialRegistry = new FinalizationRegistry(ref => chamMaterialRefs.delete(ref));
     const chamGearVariants = new WeakMap();
     const chamGearSourceByVariant = new WeakMap();
     const impactAimByCamera = new WeakMap();
@@ -125,23 +131,23 @@
     }
 
     function hookJerseyNameRendering() {
+        if (typeof CanvasRenderingContext2D === 'undefined') return;
         const context = CanvasRenderingContext2D.prototype;
         const fillText = context.fillText;
 
         context.fillText = function (text, x, y, maxWidth) {
             const result = Reflect.apply(fillText, this, arguments);
-            const canvas = this.canvas;
-
             if (
                 maxWidth !== 320 ||
                 x !== 0 || y !== 0 ||
                 this.textBaseline !== 'middle' ||
-                typeof text !== 'string' || text.length > 20 ||
-                canvas.isConnected || canvas.height === 0 ||
-                Math.abs(canvas.width - canvas.height * 2) > 1
+                typeof text !== 'string' || text.length > 20
             ) {
                 return result;
             }
+
+            const canvas = this.canvas;
+            if (canvas.isConnected || canvas.height === 0 || Math.abs(canvas.width - canvas.height * 2) > 1) return result;
 
             // The jersey atlas paints the name in the back panel, at the
             // upper-center anchor. The transform is normalized to the atlas size.
@@ -1542,6 +1548,7 @@
         function readRoster(roster) {
             botSlots.clear();
             counterMatch.slots.clear();
+            counterMatch.revision++;
 
             for (const player of roster) {
                 if (!Number.isInteger(player?.slot) || player.slot < 0) continue;
@@ -1559,11 +1566,14 @@
 
         // The game parses its match messages before it renders the scoreboard.
         // Observe those parsed values without depending on the match transport.
-        JSON.parse = new Proxy(JSON.parse, {
-            apply(target, thisArg, args) {
-                const message = Reflect.apply(target, thisArg, args);
+        const nativeParse = JSON.parse;
+        JSON.parse = function parse(text, reviver) {
+            const message = nativeParse.call(this, text, reviver);
+            if (!message || typeof message !== 'object') return message;
 
-                if (message?.t === 'welcome' && message.matchId != null &&
+            const type = message.t;
+            try {
+                if (type === 'welcome' && message.matchId != null &&
                     Number.isInteger(message.slot) && Array.isArray(message.roster)) {
                     const currentBoard = document.querySelector('.gm .gm-board');
 
@@ -1572,7 +1582,7 @@
                         board = currentBoard;
                         matchId = message.matchId;
                         localSlot = message.slot;
-                        counterMatch = { slots: new Set() };
+                        counterMatch = { slots: new Set(), revision: 0 };
                         publish(null);
                     }
 
@@ -1580,24 +1590,25 @@
                         readRoster(message.roster);
                         readWeaponModifiers(message.mods);
                     }
-                } else if (board?.isConnected && localSlot >= 0 &&
-                    (message?.t === 'mods' || (message?.t === 'build' && message.mods))) {
+                } else if ((type === 'mods' || (type === 'build' && message.mods)) &&
+                    board?.isConnected && localSlot >= 0) {
                     readWeaponModifiers(message.mods);
-                } else if (board?.isConnected && message?.t === 'roster' && Array.isArray(message.roster)) {
+                } else if (type === 'roster' && board?.isConnected && Array.isArray(message.roster)) {
                     readRoster(message.roster);
-                } else if (board?.isConnected && localSlot >= 0 &&
-                    message?.t === 'stats' && Array.isArray(message.rows)) {
-                    const row = message.rows.find(entry => entry?.slot === localSlot);
-
-                    if (row) {
+                } else if (type === 'stats' && board?.isConnected && localSlot >= 0 && Array.isArray(message.rows)) {
+                    for (let i = 0; i < message.rows.length; i++) {
+                        const row = message.rows[i];
+                        if (row?.slot !== localSlot) continue;
                         const ms = row.ms;
                         publish(Number.isFinite(ms) && ms >= 0 ? Math.round(ms) : null);
+                        break;
                     }
                 }
-
-                return message;
+            } catch {
+                // Optional HUD telemetry must never interrupt the game's parser.
             }
-        });
+            return message;
+        };
 
         return state;
     }
@@ -1613,8 +1624,12 @@
         let sampleStart = null;
         let frames = 0;
         let netPanel = null;
+        let nativeFpsPanel = null;
         let activatedNet = null;
         let nextNetAttempt = 0;
+        let readingsTimer = null;
+        let pendingFps = 0;
+        let pendingSampleTime = 0;
 
         function releaseNetStats() {
             if (!activatedNet) return;
@@ -1631,7 +1646,7 @@
         }
 
         function readNetStats(now) {
-            const current = document.querySelector('.gm .gm-net');
+            const current = netPanel?.isConnected ? netPanel : document.querySelector('.gm .gm-net');
 
             if (current !== netPanel) {
                 releaseNetStats();
@@ -1676,7 +1691,10 @@
 
         function updateReadings(browserFps, now) {
             const net = readNetStats(now);
-            const nativeFps = document.querySelector('.gm .gm-fps:not([hidden])')?.textContent ?? '';
+            if (!nativeFpsPanel?.isConnected || nativeFpsPanel.hidden) {
+                nativeFpsPanel = document.querySelector('.gm .gm-fps:not([hidden])');
+            }
+            const nativeFps = nativeFpsPanel?.textContent ?? '';
             const timing = nativeFps.match(/(\d+)\s+FPS\s*·\s*([\d.]+)\s*ms/i);
             const networkFps = net.match(/·\s*(\d+)\s+fps\s*$/i);
             const fps = Number(timing?.[1] ?? networkFps?.[1] ?? browserFps);
@@ -1684,14 +1702,20 @@
             const latency = net.match(/^ping\s+(\d+)\s*ms\s+jitter\s+([\d.]+)\s*ms/im);
             const offline = /^local\s*·/im.test(net);
             const hasNetworkSample = Boolean(latency && !offline && Number(latency[1]) > 0);
-            const boardPing = document.querySelector(
+            const ping = matchTelemetry.value;
+            const boardPing = ping === null ? document.querySelector(
                 '.gm-board:not([hidden]) .row.me[data-slot] .stat.ping'
-            )?.textContent.trim();
+            )?.textContent.trim() : null;
 
             setReading(fpsOutput, fps > 0 ? String(Math.round(fps)) : '—');
             setReading(frameOutput, fps > 0 && Number.isFinite(frameMs) ? `${frameMs.toFixed(1)} ms` : '—');
-            updatePing(matchTelemetry.value ?? (/^\d+$/.test(boardPing ?? '') ? Number(boardPing) : null));
+            updatePing(ping ?? (/^\d+$/.test(boardPing ?? '') ? Number(boardPing) : null));
             setReading(jitterOutput, hasNetworkSample ? `${latency[2]} ms` : '—');
+        }
+
+        function publishReadings() {
+            readingsTimer = null;
+            updateReadings(pendingFps, pendingSampleTime);
         }
 
         function sample(now) {
@@ -1703,7 +1727,9 @@
                 const elapsed = now - sampleStart;
 
                 if (elapsed >= 600) {
-                    updateReadings(frames * 1000 / elapsed, now);
+                    pendingFps = frames * 1000 / elapsed;
+                    pendingSampleTime = now;
+                    if (readingsTimer === null) readingsTimer = setTimeout(publishReadings, 0);
                     sampleStart = now;
                     frames = 0;
                 }
@@ -1726,11 +1752,14 @@
 
                 matchTelemetry.onUpdate = null;
                 if (animation !== null) cancelAnimationFrame(animation);
+                if (readingsTimer !== null) clearTimeout(readingsTimer);
                 animation = null;
+                readingsTimer = null;
                 sampleStart = null;
                 frames = 0;
                 releaseNetStats();
                 netPanel = null;
+                nativeFpsPanel = null;
                 nextNetAttempt = 0;
 
                 for (const output of [fpsOutput, pingOutput, frameOutput, jitterOutput]) {
@@ -1741,7 +1770,8 @@
     }
 
     function getChamTintStrength(group) {
-        return !panicModeActive && settings[`${group}Chams`]
+        const enabled = group === 'enemy' ? settings.enemyChams : group === 'team' ? settings.teamChams : settings.selfChams;
+        return !panicModeActive && enabled
             ? (100 - settings.modelTintTransparency) / 100
             : 0;
     }
@@ -1751,7 +1781,14 @@
     }
 
     function refreshChamColors() {
-        for (const tint of chamUniformsByMaterial.values()) {
+        for (const ref of chamMaterialRefs) {
+            const material = ref.deref();
+            if (!material) {
+                chamMaterialRefs.delete(ref);
+                continue;
+            }
+            const tint = chamUniformsByMaterial.get(material);
+            if (!tint) continue;
             tint.strength.value = getChamTintStrength(tint.group);
             tint.color.value.set(getChamColor(tint.isBlue));
         }
@@ -1806,7 +1843,14 @@ if (sblModelTintStrength < 1.0) {
         material.customProgramCacheKey = function () {
             return cacheKey.call(this) + '|sbl-model-tint';
         };
-        material.addEventListener('dispose', () => chamUniformsByMaterial.delete(material));
+        const ref = new WeakRef(material);
+        chamMaterialRefs.add(ref);
+        chamMaterialRegistry.register(material, ref, ref);
+        material.addEventListener('dispose', () => {
+            chamUniformsByMaterial.delete(material);
+            chamMaterialRefs.delete(ref);
+            chamMaterialRegistry.unregister(ref);
+        });
         chamUniformsByMaterial.set(material, tint);
         material.needsUpdate = true;
     }
@@ -1823,7 +1867,7 @@ if (sblModelTintStrength < 1.0) {
             });
         }
 
-        const variantKey = `${isBlue}:${group}`;
+        const variantKey = (group === 'enemy' ? 0 : group === 'team' ? 2 : 4) + Number(isBlue);
         let material = variants.get(variantKey);
         if (!material) {
             material = original.clone();
@@ -1837,22 +1881,30 @@ if (sblModelTintStrength < 1.0) {
     }
 
     function attachPlayerChamTint(character, localTeam) {
-        if (!(settings.enemyChams || settings.teamChams || settings.selfChams) && chamUniformsByMaterial.size === 0) return;
+        if (!(settings.enemyChams || settings.teamChams || settings.selfChams) && chamMaterialRefs.size === 0) return;
         if (!character.isLocal && localTeam == null) return;
 
         const isBlue = Number(character.team) === 1;
         const isTeammate = isBlue === (Number(localTeam) === 1);
         const group = character.isLocal ? 'self' : (isTeammate ? 'team' : 'enemy');
         const tintPlayer = getChamTintStrength(group) > 0;
-        for (const material of [character.rigged?.body?.material, character.bodyMat, character.headband?.material]) {
-            if (tintPlayer || chamUniformsByMaterial.has(material)) attachChamShader(material, isBlue, group);
+        const body = character.rigged?.body?.material;
+        if (tintPlayer || chamUniformsByMaterial.has(body)) attachChamShader(body, isBlue, group);
+        if (character.bodyMat !== body && (tintPlayer || chamUniformsByMaterial.has(character.bodyMat))) {
+            attachChamShader(character.bodyMat, isBlue, group);
         }
+        const headband = character.headband?.material;
+        if (tintPlayer || chamUniformsByMaterial.has(headband)) attachChamShader(headband, isBlue, group);
 
-        for (const mesh of character.meshes ?? []) {
+        const meshes = character.meshes;
+        if (!meshes) return;
+        for (let index = 0; index < meshes.length; index++) {
+            const mesh = meshes[index];
             const current = mesh.material;
-            const original = chamGearSourceByVariant.get(current) ?? current;
+            const source = chamGearSourceByVariant.get(current);
+            const original = source ?? current;
             if (!tintPlayer) {
-                if (original !== current) mesh.material = original;
+                if (source) mesh.material = original;
                 continue;
             }
 
@@ -1860,6 +1912,8 @@ if (sblModelTintStrength < 1.0) {
             if (original === character.bodyMat || !original?.userData?.cel ||
                 !original.color?.isColor || original.userData.shadowOnly || original.userData.hullScale) continue;
 
+            const tint = source && chamUniformsByMaterial.get(current);
+            if (tint && tint.group === group && tint.isBlue === isBlue) continue;
             const material = getChamGearMaterial(original, isBlue, group);
             if (material !== current) mesh.material = material;
         }
@@ -1870,9 +1924,53 @@ if (sblModelTintStrength < 1.0) {
     const hookedPlayerPrototypes = new WeakSet();
     const overlayRecordsByPlayer = new WeakMap();
 
-    let overlayCanvas, overlayContext, gameCanvas, activeOverlayScene;
+    let overlayCanvas, overlayContext, gameCanvas, gameCanvasParent, activeOverlayScene;
     let lastOverlayDrawTime = -Infinity;
+    let overlayExpiryTimer = null;
+    let overlayGeometryDirty = true;
+    let overlayGeometryValid = false;
     let width = 0, height = 0, pixelRatio = 1;
+    let overlayFontRevision = 0;
+
+    function invalidateOverlayGeometry() {
+        overlayGeometryDirty = true;
+    }
+
+    const overlaySizeObserver = new ResizeObserver(invalidateOverlayGeometry);
+    const overlayLayoutObserver = new MutationObserver(records => {
+        for (const { type, target, attributeName, oldValue } of records) {
+            if (type === 'childList' || target.getAttribute(attributeName) !== oldValue) {
+                invalidateOverlayGeometry();
+                return;
+            }
+        }
+    });
+    const overlayAttributeOptions = { attributes: true, attributeOldValue: true, attributeFilter: ['style', 'class', 'hidden'] };
+    const overlayParentOptions = { ...overlayAttributeOptions, childList: true };
+
+    function watchOverlayCanvas(canvas) {
+        const parent = canvas?.parentElement;
+        if (gameCanvas === canvas && gameCanvasParent === parent) return;
+        overlaySizeObserver.disconnect();
+        overlayLayoutObserver.disconnect();
+        gameCanvas = canvas;
+        gameCanvasParent = parent;
+        invalidateOverlayGeometry();
+        if (!canvas) return;
+
+        overlaySizeObserver.observe(canvas);
+        overlayLayoutObserver.observe(canvas, overlayAttributeOptions);
+        if (parent) overlaySizeObserver.observe(parent);
+        for (let element = parent; element; element = element.parentElement) {
+            overlayLayoutObserver.observe(element, element === parent ? overlayParentOptions : overlayAttributeOptions);
+        }
+    }
+
+    window.addEventListener('resize', invalidateOverlayGeometry, { passive: true });
+    window.addEventListener('scroll', invalidateOverlayGeometry, { capture: true, passive: true });
+    window.visualViewport?.addEventListener('resize', invalidateOverlayGeometry, { passive: true });
+    window.visualViewport?.addEventListener('scroll', invalidateOverlayGeometry, { passive: true });
+    document.fonts?.addEventListener('loadingdone', () => { overlayFontRevision++; });
 
     const nativeMapSet = Map.prototype.set;
 
@@ -1975,12 +2073,19 @@ if (sblModelTintStrength < 1.0) {
         if (!entry) {
             entry = {
                 camera: character.deps.view,
-                players: new Set(),
+                players: [],
                 counterPlayers: new Map(),
                 counterMatch: null,
+                remaining: {
+                    dirty: true, rosterRevision: -1, localIsBlue: null, team: -1, enemies: -1,
+                    teamText: '', enemyText: '', font: '', fontSize: 0, fontRevision: -1,
+                    measuredTeamText: '', measuredEnemyText: '', teamWidth: 0, enemyWidth: 0
+                },
                 local: null,
                 nativeFov: null,
-                appliedFov: null
+                appliedFov: null,
+                trajectoryScreen: null,
+                impactPreview: null
             };
 
             overlayStateByScene.set(scene, entry);
@@ -2022,17 +2127,30 @@ if (sblModelTintStrength < 1.0) {
                 character,
                 spheres: null,
                 alive: false,
-                time: 0
+                time: 0,
+                slot: -1,
+                previewReadyStance: false,
+                impactPose: null,
+                impactState: null,
+                trajectoryPreview: null,
+                nameFontSize: 0,
+                nameFontRevision: -1,
+                measuredName: '',
+                nameWidth: 0,
+                playerIndex: -1
             };
 
             overlayRecordsByPlayer.set(character, record);
         } else if (record.entry !== entry) {
-            record.entry.players.delete(record);
+            removeOverlayPlayer(record.entry, record);
             if (record.entry.local === record) record.entry.local = null;
             record.entry = entry;
         }
 
-        entry.players.add(record);
+        if (record.playerIndex < 0) {
+            record.playerIndex = entry.players.length;
+            entry.players.push(record);
+        }
 
         record.spheres = pose.spheres;
         record.slot = state.id;
@@ -2053,11 +2171,24 @@ if (sblModelTintStrength < 1.0) {
         attachPlayerChamTint(character, entry.local?.character.team);
     }
 
+    function removeOverlayPlayer(entry, record) {
+        if (record.playerIndex < 0) return;
+        const players = entry.players;
+        for (let index = record.playerIndex + 1; index < players.length; index++) {
+            const next = players[index];
+            next.playerIndex = index - 1;
+            players[index - 1] = next;
+        }
+        players.pop();
+        record.playerIndex = -1;
+    }
+
     function updateCounterPlayer(entry, state, isBlueTeam) {
         const counterMatch = matchTelemetry.counterMatch;
         if (entry.counterMatch !== counterMatch) {
             entry.counterPlayers.clear();
             entry.counterMatch = counterMatch;
+            entry.remaining.dirty = true;
         }
 
         const slot = state.id;
@@ -2065,14 +2196,23 @@ if (sblModelTintStrength < 1.0) {
 
         const bouncePending = state.bnc === BOUNCE_STATUS.METER || state.bnc === BOUNCE_STATUS.CHECK;
         if (state.alive === 1 || state.alive === true || bouncePending) {
-            entry.counterPlayers.set(slot, isBlueTeam);
+            if (entry.counterPlayers.get(slot) !== isBlueTeam) {
+                entry.counterPlayers.set(slot, isBlueTeam);
+                entry.remaining.dirty = true;
+            }
         } else if ((state.alive === 0 || state.alive === false) &&
             state.st === PLAYER_OUT_STANCE && state.bnc === BOUNCE_STATUS.NONE) {
-            entry.counterPlayers.delete(slot);
+            if (entry.counterPlayers.delete(slot)) entry.remaining.dirty = true;
         }
     }
 
     function countRemainingPlayers(entry, localIsBlue) {
+        const remaining = entry.remaining;
+        const rosterRevision = entry.counterMatch?.revision ?? -1;
+        if (!remaining.dirty && remaining.rosterRevision === rosterRevision && remaining.localIsBlue === localIsBlue) {
+            return remaining;
+        }
+
         let team = 0;
         let enemies = 0;
         const roster = entry.counterMatch?.slots;
@@ -2085,7 +2225,14 @@ if (sblModelTintStrength < 1.0) {
                 enemies++;
             }
         }
-        return { team, enemies };
+        if (remaining.team !== team) remaining.teamText = `Team remaining: ${team}`;
+        if (remaining.enemies !== enemies) remaining.enemyText = `Enemies remaining: ${enemies}`;
+        remaining.team = team;
+        remaining.enemies = enemies;
+        remaining.localIsBlue = localIsBlue;
+        remaining.rosterRevision = rosterRevision;
+        remaining.dirty = false;
+        return remaining;
     }
 
     function hidePlayerOverlay() {
@@ -2096,9 +2243,21 @@ if (sblModelTintStrength < 1.0) {
 
     function prepareOverlayCanvas(canvas) {
         if (!canvas?.isConnected || !document.body) {
+            if (canvas === gameCanvas) {
+                watchOverlayCanvas(null);
+                activeOverlayScene = null;
+            }
             hidePlayerOverlay();
             return false;
         }
+
+        if (gameCanvas !== canvas || gameCanvasParent !== canvas.parentElement) watchOverlayCanvas(canvas);
+        const dpr = Math.min(MAX_OVERLAY_PIXEL_RATIO, Math.max(1, window.devicePixelRatio || 1));
+        if (!overlayGeometryDirty && dpr === pixelRatio && (!overlayCanvas || overlayCanvas.isConnected)) {
+            return overlayGeometryValid;
+        }
+        overlayGeometryDirty = false;
+        overlayGeometryValid = false;
 
         const fullscreen = document.fullscreenElement;
 
@@ -2111,6 +2270,11 @@ if (sblModelTintStrength < 1.0) {
         }
 
         const parent = fullscreen || document.body;
+        const rect = canvas.getBoundingClientRect();
+        if (!(rect.width > 0 && rect.height > 0)) {
+            hidePlayerOverlay();
+            return false;
+        }
 
         if (!overlayCanvas) {
             overlayCanvas = document.createElement('canvas');
@@ -2132,6 +2296,7 @@ if (sblModelTintStrength < 1.0) {
 
             if (!overlayContext) {
                 overlayCanvas = null;
+                invalidateOverlayGeometry();
                 return false;
             }
         }
@@ -2140,14 +2305,6 @@ if (sblModelTintStrength < 1.0) {
             parent.appendChild(overlayCanvas);
         }
 
-        const rect = canvas.getBoundingClientRect();
-
-        if (!(rect.width > 0 && rect.height > 0)) {
-            hidePlayerOverlay();
-            return false;
-        }
-
-        const dpr = Math.min(MAX_OVERLAY_PIXEL_RATIO, Math.max(1, window.devicePixelRatio || 1));
         const pw = Math.max(1, Math.round(rect.width * dpr));
         const ph = Math.max(1, Math.round(rect.height * dpr));
 
@@ -2157,7 +2314,6 @@ if (sblModelTintStrength < 1.0) {
         if (overlayCanvas.height !== ph) overlayCanvas.height = ph;
 
         if (
-            gameCanvas !== canvas ||
             width !== rect.width ||
             height !== rect.height ||
             pixelRatio !== dpr
@@ -2172,17 +2328,36 @@ if (sblModelTintStrength < 1.0) {
         if (overlayCanvas.style.left !== left) overlayCanvas.style.left = left;
         if (overlayCanvas.style.top !== top) overlayCanvas.style.top = top;
 
-        gameCanvas = canvas;
         width = rect.width;
         height = rect.height;
         pixelRatio = dpr;
 
         if (scaleChanged) overlayContext.setTransform(pw / width, 0, 0, ph / height, 0, 0);
+        overlayGeometryValid = true;
         return true;
+    }
+
+    function expireOverlay() {
+        const delay = PLAYER_RECORD_EXPIRY_MS - (performance.now() - lastOverlayDrawTime);
+        if (delay > 0) {
+            overlayExpiryTimer = setTimeout(expireOverlay, delay);
+            return;
+        }
+        overlayExpiryTimer = null;
+        hidePlayerOverlay();
+        if (gameCanvas && !gameCanvas.isConnected) {
+            watchOverlayCanvas(null);
+            activeOverlayScene = null;
+        }
     }
 
     const PLAYER_BODY_SPHERE_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15];
     const box = new Float64Array(4);
+    const playerNameFonts = Array.from({ length: 23 }, (_, index) =>
+        `bold ${index + 10}px system-ui, "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "Yu Gothic", sans-serif`
+    );
+    const filledBlueBox = { color: '', fill: '' };
+    const filledRedBox = { color: '', fill: '' };
 
     function projectPlayerBounds(spheres, camera) {
         const v = camera.matrixWorldInverse.elements;
@@ -2284,7 +2459,12 @@ if (sblModelTintStrength < 1.0) {
             context.rect(x, top, width, height);
 
             if (settings.style === 'filled') {
-                context.fillStyle = color + '38';
+                const palette = color === settings.blueteam ? filledBlueBox : filledRedBox;
+                if (palette.color !== color) {
+                    palette.color = color;
+                    palette.fill = color + '38';
+                }
+                context.fillStyle = palette.fill;
                 context.fill();
             }
         }
@@ -2298,13 +2478,13 @@ if (sblModelTintStrength < 1.0) {
         context.stroke();
     }
 
-    function drawPlayerName(name, isBot) {
+    function drawPlayerName(record, name, isBot) {
         const fontSize = settings.nameSize;
         const padding = 4;
         if (width <= padding * 2 || height < fontSize + padding * 2) return;
 
         overlayContext.save();
-        overlayContext.font = `bold ${fontSize}px system-ui, "Noto Sans CJK SC", "Noto Sans CJK JP", "Microsoft YaHei", "Yu Gothic", sans-serif`;
+        overlayContext.font = playerNameFonts[fontSize - 10];
         overlayContext.textAlign = 'center';
         overlayContext.textBaseline = 'top';
         overlayContext.lineJoin = 'round';
@@ -2313,7 +2493,13 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.fillStyle = isBot ? BOT_NAME_COLOR : settings.playerNameColor;
 
         const maxWidth = Math.min(fontSize * 16, width - padding * 2);
-        const halfWidth = Math.min(overlayContext.measureText(name).width, maxWidth) / 2;
+        if (record.measuredName !== name || record.nameFontSize !== fontSize || record.nameFontRevision !== overlayFontRevision) {
+            record.measuredName = name;
+            record.nameFontSize = fontSize;
+            record.nameFontRevision = overlayFontRevision;
+            record.nameWidth = overlayContext.measureText(name).width;
+        }
+        const halfWidth = Math.min(record.nameWidth, maxWidth) / 2;
         const center = Math.max(
             padding + halfWidth,
             Math.min(width - padding - halfWidth, box[0] + box[2] / 2)
@@ -2413,7 +2599,14 @@ if (sblModelTintStrength < 1.0) {
                 const result = Reflect.apply(nativeAimRay, this, arguments);
                 if ((settings.aimPreview || hasPlayerTrajectories()) &&
                     this.cam?.isPerspectiveCamera && typeof field?.segHit === 'function') {
-                    impactAimByCamera.set(this.cam, { field, targets, targetCount });
+                    const aim = impactAimByCamera.get(this.cam);
+                    if (aim) {
+                        aim.field = field;
+                        aim.targets = targets;
+                        aim.targetCount = targetCount;
+                    } else {
+                        impactAimByCamera.set(this.cam, { field, targets, targetCount });
+                    }
                 }
                 return result;
             };
@@ -2425,20 +2618,39 @@ if (sblModelTintStrength < 1.0) {
         }
     }
 
-    function isPreviewPointVisible(point, eye, field, tolerance = 0.07) {
-        const cover = field.segHit(eye[12], eye[13], eye[14], point.x, point.y, point.z);
-        return !cover || (1 - cover.t) * Math.hypot(point.x - eye[12], point.y - eye[13], point.z - eye[14]) <= tolerance;
+    function isPreviewCoordinatesVisible(x, y, z, eye, field, tolerance = 0) {
+        const cover = field.segHit(eye[12], eye[13], eye[14], x, y, z);
+        return !cover || (1 - cover.t) * Math.hypot(x - eye[12], y - eye[13], z - eye[14]) <= tolerance;
     }
 
-    function makeVisiblePlayerCollision(targets, count, eye, field) {
-        const point = {};
+    function createTrajectoryPreview(runtime, usesPlayerCollision) {
+        const capacity = Math.ceil(runtime.ball.maxBallLife / runtime.stepSeconds / 2) + 4;
+        const preview = {
+            field: null, modifiers: null, time: -Infinity, previewReadyStance: false, valid: false,
+            length: 0, lastVisible: -1, playerImpact: false,
+            points: new Float64Array(capacity * 3),
+            visibility: new Uint8Array(capacity),
+            muzzle: { x: 0, y: 0, z: 0 },
+            ball: {
+                id: 0, life: 0, alive: true, bounces: 0,
+                x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, px: 0, py: 0, pz: 0
+            },
+            impact: { kind: 0, bounced: false, x: 0, y: 0, z: 0, nx: 0, ny: 1, nz: 0, target: -1, sphere: -1, bunker: -1 },
+            collision: null, targets: null, targetCount: 0, eye: null
+        };
+        if (usesPlayerCollision) preview.collision = makeVisiblePlayerCollision(preview);
+        return preview;
+    }
+
+    function makeVisiblePlayerCollision(preview) {
         return (_ball, ax, ay, az, bx, by, bz, hit) => {
+            const { targets, targetCount, eye, field } = preview;
             const dx = bx - ax, dy = by - ay, dz = bz - az;
             const lengthSquared = dx * dx + dy * dy + dz * dz;
             if (lengthSquared <= 0) return false;
 
             let first = 1;
-            for (let target = 0; target < count; target++) {
+            for (let target = 0; target < targetCount; target++) {
                 const spheres = targets[target];
                 if (!spheres) continue;
                 for (let offset = 0; offset + 3 < spheres.length; offset += 4) {
@@ -2452,11 +2664,7 @@ if (sblModelTintStrength < 1.0) {
                     if (discriminant < 0 || (outside > 0 && along >= 0)) continue;
                     const t = Math.max(0, (-along - Math.sqrt(discriminant)) / lengthSquared);
                     if (!(t < first)) continue;
-
-                    point.x = ax + dx * t;
-                    point.y = ay + dy * t;
-                    point.z = az + dz * t;
-                    if (!isPreviewPointVisible(point, eye, field, 0)) continue;
+                    if (!isPreviewCoordinatesVisible(ax + dx * t, ay + dy * t, az + dz * t, eye, field)) continue;
 
                     first = t;
                     hit.t = t;
@@ -2468,139 +2676,182 @@ if (sblModelTintStrength < 1.0) {
         };
     }
 
-    function predictImpact(local, camera, aim, modifiers, runtime) {
+    function predictImpact(local, camera, aim, modifiers, runtime, preview) {
         const { field, targets, targetCount } = aim;
         const pose = local.impactPose;
         const state = local.impactState;
-        if (!pose?.muzzle || !pose.gunDir || !pose.head || !state || state.frozen || state.bnc) return null;
+        if (!pose?.muzzle || !pose.gunDir || !pose.head || !state || state.frozen || state.bnc) return false;
 
         // The native pose keeps a separate aimed muzzle before applying the sprint carry pose.
         const previewReadyStance = local.previewReadyStance;
         const muzzle = previewReadyStance ? (pose.aimedMuzzle ?? pose.muzzle) : pose.muzzle;
-        const origin = runtime.scaleMuzzle(field, state.x, state.z, muzzle, {});
+        const origin = runtime.scaleMuzzle(field, state.x, state.z, muzzle, preview.muzzle);
         const pocket = pose.pocket;
-        if (pocket && field.segHit(pocket.x, pocket.y, pocket.z, muzzle.x, muzzle.y, muzzle.z)) return null;
+        if (pocket && field.segHit(pocket.x, pocket.y, pocket.z, muzzle.x, muzzle.y, muzzle.z)) return false;
 
         const useMuzzleDirection = !previewReadyStance && (state.carry > 0.35 || runtime.isMuzzleOffAim(state, field, pose));
         const pitchCosine = Math.cos(state.aimPitch);
-        const direction = useMuzzleDirection ? pose.gunDir : {
-            x: Math.sin(state.aimYaw) * pitchCosine,
-            y: Math.sin(state.aimPitch),
-            z: Math.cos(state.aimYaw) * pitchCosine
-        };
+        const directionX = useMuzzleDirection ? pose.gunDir.x : Math.sin(state.aimYaw) * pitchCosine;
+        const directionY = useMuzzleDirection ? pose.gunDir.y : Math.sin(state.aimPitch);
+        const directionZ = useMuzzleDirection ? pose.gunDir.z : Math.cos(state.aimYaw) * pitchCosine;
         const firstShotMultiplier = state.pullGap + runtime.stepSeconds >= 0.6 ? modifiers.first : 1;
         const speed = runtime.ball.ballSpeed * modifiers.speed * firstShotMultiplier *
             (state.chop > 0 ? runtime.chopSpeed : 1);
-        const velocity = {
-            x: direction.x * speed + (previewReadyStance ? 0 : state.vx),
-            y: direction.y * speed,
-            z: direction.z * speed + (previewReadyStance ? 0 : state.vz)
-        };
+        const vx = directionX * speed + (previewReadyStance ? 0 : state.vx);
+        const vy = directionY * speed;
+        const vz = directionZ * speed + (previewReadyStance ? 0 : state.vz);
 
         // Use only the current aim candidates supplied by the game for the preview.
         const eye = camera.matrixWorld.elements;
-        const playerCollision = Number.isInteger(runtime.hit.PLAYER) &&
-            targets && Number.isInteger(targetCount) && targetCount > 0
-            ? makeVisiblePlayerCollision(targets, Math.min(targetCount, targets.length), eye, field)
-            : null;
-        return simulateTrajectory(origin, velocity, eye, field, runtime, playerCollision);
+        preview.targets = targets;
+        preview.targetCount = Number.isInteger(runtime.hit.PLAYER) && targets && Number.isInteger(targetCount)
+            ? Math.min(targetCount, targets.length) : 0;
+        preview.eye = eye;
+        const collision = preview.targetCount > 0 ? preview.collision : null;
+        return simulateTrajectory(preview, origin, vx, vy, vz, eye, field, runtime, collision);
     }
 
-    function simulateTrajectory(origin, velocity, eye, field, runtime, playerCollision = null) {
-        const preview = {
-            id: 0, life: 0, alive: true, bounces: 0,
-            x: origin.x, y: origin.y, z: origin.z,
-            vx: velocity.x, vy: velocity.y, vz: velocity.z
-        };
-        if (!Number.isFinite(preview.x + preview.y + preview.z + preview.vx + preview.vy + preview.vz)) return null;
+    function appendTrajectoryPoint(preview, x, y, z) {
+        const offset = preview.length++ * 3;
+        preview.points[offset] = x;
+        preview.points[offset + 1] = y;
+        preview.points[offset + 2] = z;
+    }
 
-        const impact = {};
-        const trajectory = [origin];
+    function simulateTrajectory(preview, origin, vx, vy, vz, eye, field, runtime, playerCollision = null) {
+        if (!Number.isFinite(origin.x + origin.y + origin.z + vx + vy + vz)) return false;
+        const { ball, impact } = preview;
+        ball.id = 0;
+        ball.life = 0;
+        ball.alive = true;
+        ball.bounces = 0;
+        ball.x = ball.px = origin.x;
+        ball.y = ball.py = origin.y;
+        ball.z = ball.pz = origin.z;
+        ball.vx = vx;
+        ball.vy = vy;
+        ball.vz = vz;
+        impact.kind = 0;
+        impact.bounced = false;
+        impact.x = impact.y = impact.z = 0;
+        impact.nx = impact.nz = 0;
+        impact.ny = 1;
+        impact.target = impact.sphere = impact.bunker = -1;
+
+        preview.length = 0;
+        preview.lastVisible = -1;
+        preview.playerImpact = false;
         const maxSteps = Math.ceil(runtime.ball.maxBallLife / runtime.stepSeconds);
+        const capacity = Math.ceil(maxSteps / 2) + 4;
+        if (preview.visibility.length < capacity) {
+            preview.points = new Float64Array(capacity * 3);
+            preview.visibility = new Uint8Array(capacity);
+        }
+        const { points, visibility } = preview;
+        appendTrajectoryPoint(preview, origin.x, origin.y, origin.z);
+
+        let impactIndex = -1;
         let endVisible = false;
-        let playerImpact = null;
         for (let tick = 0; tick < maxSteps; tick++) {
             // Retain the final flight segment even when its start falls between display samples.
-            const x = preview.x, y = preview.y, z = preview.z;
-            const stopped = runtime.step(preview, field, runtime.stepSeconds, playerCollision, impact);
+            const x = ball.x, y = ball.y, z = ball.z;
+            const stopped = runtime.step(ball, field, runtime.stepSeconds, playerCollision, impact);
             if (stopped && impact.kind !== runtime.hit.GONE) {
                 const playerHit = playerCollision && impact.kind === runtime.hit.PLAYER;
                 const surfaceHit = impact.kind === runtime.hit.SOLID || impact.kind === runtime.hit.GROUND;
                 if (playerHit || surfaceHit) {
-                    const previous = trajectory[trajectory.length - 1];
-                    if (previous.x !== x || previous.y !== y || previous.z !== z) trajectory.push({ x, y, z });
-                    trajectory.push(impact);
-                    endVisible = isPreviewPointVisible(impact, eye, field, playerHit ? 0 : 0.07);
-                    if (playerHit && endVisible) playerImpact = impact;
+                    const offset = (preview.length - 1) * 3;
+                    if (points[offset] !== x || points[offset + 1] !== y || points[offset + 2] !== z) {
+                        appendTrajectoryPoint(preview, x, y, z);
+                    }
+                    impactIndex = preview.length;
+                    appendTrajectoryPoint(preview, impact.x, impact.y, impact.z);
+                    endVisible = isPreviewCoordinatesVisible(impact.x, impact.y, impact.z, eye, field, playerHit ? 0 : 0.07);
+                    preview.playerImpact = Boolean(playerHit && endVisible);
                 }
                 break;
             }
 
             if (tick % 2 === 0 || stopped || tick === maxSteps - 1) {
-                trajectory.push({ x: preview.x, y: preview.y, z: preview.z });
+                appendTrajectoryPoint(preview, ball.x, ball.y, ball.z);
             }
             if (stopped) break;
         }
 
-        const visibleTrajectory = trajectory.map(sample =>
-            (sample === impact ? endVisible : isPreviewPointVisible(sample, eye, field, 0)) ? sample : null
-        );
-        const lastVisible = visibleTrajectory.findLastIndex(Boolean);
-        if (lastVisible >= 0 && lastVisible < trajectory.length - 1) {
-            let visible = trajectory[lastVisible];
-            let hidden = trajectory[lastVisible + 1];
-            for (let step = 0; step < 7; step++) {
-                const middle = {
-                    x: (visible.x + hidden.x) / 2,
-                    y: (visible.y + hidden.y) / 2,
-                    z: (visible.z + hidden.z) / 2
-                };
-                if (isPreviewPointVisible(middle, eye, field, 0)) visible = middle;
-                else hidden = middle;
-            }
-            visibleTrajectory[lastVisible + 1] = visible;
+        let lastVisible = -1;
+        for (let index = 0; index < preview.length; index++) {
+            const offset = index * 3;
+            const visible = index === impactIndex ? endVisible :
+                isPreviewCoordinatesVisible(points[offset], points[offset + 1], points[offset + 2], eye, field);
+            visibility[index] = visible ? 1 : 0;
+            if (visible) lastVisible = index;
         }
-        return { playerImpact, trajectory: visibleTrajectory };
+        if (lastVisible >= 0 && lastVisible < preview.length - 1) {
+            const offset = lastVisible * 3;
+            let vx = points[offset], vy = points[offset + 1], vz = points[offset + 2];
+            let hx = points[offset + 3], hy = points[offset + 4], hz = points[offset + 5];
+            for (let step = 0; step < 7; step++) {
+                const x = (vx + hx) / 2, y = (vy + hy) / 2, z = (vz + hz) / 2;
+                if (isPreviewCoordinatesVisible(x, y, z, eye, field)) {
+                    vx = x; vy = y; vz = z;
+                } else {
+                    hx = x; hy = y; hz = z;
+                }
+            }
+            points[offset + 3] = vx;
+            points[offset + 4] = vy;
+            points[offset + 5] = vz;
+            visibility[++lastVisible] = 1;
+        }
+        preview.lastVisible = lastVisible;
+        return true;
     }
 
-    function projectImpactPreviewPoint(point, camera, screen) {
-        screen.set(point.x, point.y, point.z).project(camera);
+    function projectTrajectoryPoint(points, offset, camera, screen) {
+        screen.set(points[offset], points[offset + 1], points[offset + 2]).project(camera);
         return Number.isFinite(screen.x) && Number.isFinite(screen.y) && Math.abs(screen.z) <= 1;
     }
 
-    function drawTrajectoryDepthBoundary(context, start, end, camera, screen, viewWidth, viewHeight) {
+    function drawTrajectoryDepthBoundary(context, points, start, end, camera, screen, viewWidth, viewHeight) {
         const view = camera.matrixWorldInverse.elements;
-        const startDepth = -(view[2] * start.x + view[6] * start.y + view[10] * start.z + view[14]);
-        const endDepth = -(view[2] * end.x + view[6] * end.y + view[10] * end.z + view[14]);
+        const startX = points[start], startY = points[start + 1], startZ = points[start + 2];
+        const endX = points[end], endY = points[end + 1], endZ = points[end + 2];
+        const startDepth = -(view[2] * startX + view[6] * startY + view[10] * startZ + view[14]);
+        const endDepth = -(view[2] * endX + view[6] * endY + view[10] * endZ + view[14]);
         const limit = endDepth < camera.near ? camera.near : camera.far;
         const t = (limit - startDepth) / (endDepth - startDepth);
         if (!(t > 0 && t <= 1)) return;
 
-        screen.set(start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t,
-            start.z + (end.z - start.z) * t).project(camera);
+        screen.set(startX + (endX - startX) * t, startY + (endY - startY) * t,
+            startZ + (endZ - startZ) * t).project(camera);
         if (Number.isFinite(screen.x) && Number.isFinite(screen.y)) {
             context.lineTo((screen.x + 1) * viewWidth / 2, (1 - screen.y) * viewHeight / 2);
         }
     }
 
-    function drawTrajectoryArc(context, trajectory, camera, screen, viewWidth, viewHeight) {
+    function drawTrajectoryArc(context, preview, camera, screen, viewWidth, viewHeight) {
+        const { points, visibility, length } = preview;
         context.save();
         context.lineCap = 'round';
         context.lineJoin = 'round';
         context.beginPath();
-        let previous = null;
-        for (const point of trajectory) {
-            if (!point || !projectImpactPreviewPoint(point, camera, screen)) {
-                if (point && previous) drawTrajectoryDepthBoundary(context, previous, point, camera, screen, viewWidth, viewHeight);
-                previous = null;
+        let previous = -1;
+        for (let index = 0; index < length; index++) {
+            const offset = index * 3;
+            const visible = visibility[index];
+            if (!visible || !projectTrajectoryPoint(points, offset, camera, screen)) {
+                if (visible && previous >= 0) {
+                    drawTrajectoryDepthBoundary(context, points, previous, offset, camera, screen, viewWidth, viewHeight);
+                }
+                previous = -1;
                 continue;
             }
 
             const x = (screen.x + 1) * viewWidth / 2;
             const y = (1 - screen.y) * viewHeight / 2;
-            if (previous) context.lineTo(x, y);
+            if (previous >= 0) context.lineTo(x, y);
             else context.moveTo(x, y);
-            previous = point;
+            previous = offset;
         }
 
         strokeTrajectoryPath(context);
@@ -2655,6 +2906,8 @@ if (sblModelTintStrength < 1.0) {
         context.restore();
     }
 
+    const remotePreviewMuzzle = { x: 0, y: 0, z: 0 };
+
     function drawOtherPlayerTrajectory(record, camera, screen, field, now) {
         const pose = record.impactPose;
         const state = record.impactState;
@@ -2664,70 +2917,67 @@ if (sblModelTintStrength < 1.0) {
         const runtime = impactDotRuntime;
         const eye = camera.matrixWorld.elements;
         const origin = Number.isFinite(state.x) && Number.isFinite(state.z)
-            ? runtime.scaleMuzzle(field, state.x, state.z, pose.muzzle, {})
+            ? runtime.scaleMuzzle(field, state.x, state.z, pose.muzzle, remotePreviewMuzzle)
             : pose.muzzle;
         if (!Number.isFinite(origin.x + origin.y + origin.z) ||
-            !isPreviewPointVisible(origin, eye, field, 0)) {
-            record.trajectoryPreview = null;
+            !isPreviewCoordinatesVisible(origin.x, origin.y, origin.z, eye, field)) {
+            if (record.trajectoryPreview) record.trajectoryPreview.field = null;
             return;
         }
 
-        const previous = record.trajectoryPreview;
-        if (!previous || previous.field !== field || now - previous.time >= 1000 / 30) {
+        const preview = record.trajectoryPreview ??= createTrajectoryPreview(runtime, false);
+        if (preview.field !== field || now - preview.time >= 1000 / 30) {
             const direction = pose.gunDir;
             const length = Math.hypot(direction.x, direction.y, direction.z);
             if (!(length > 0 && Number.isFinite(length))) return;
 
             // Use the rendered marker direction and stock speed for other players.
             const speed = runtime.ball.ballSpeed / length;
-            const velocity = {
-                x: direction.x * speed + (Number.isFinite(state.vx) ? state.vx : 0),
-                y: direction.y * speed,
-                z: direction.z * speed + (Number.isFinite(state.vz) ? state.vz : 0)
-            };
-            record.trajectoryPreview = { field, time: now, result: simulateTrajectory(origin, velocity, eye, field, runtime) };
+            const vx = direction.x * speed + (Number.isFinite(state.vx) ? state.vx : 0);
+            const vy = direction.y * speed;
+            const vz = direction.z * speed + (Number.isFinite(state.vz) ? state.vz : 0);
+            preview.field = field;
+            preview.time = now;
+            preview.valid = simulateTrajectory(preview, origin, vx, vy, vz, eye, field, runtime);
         }
 
-        const result = record.trajectoryPreview.result;
-        if (result) drawTrajectoryArc(overlayContext, result.trajectory, camera, screen, width, height);
+        if (preview.valid) drawTrajectoryArc(overlayContext, preview, camera, screen, width, height);
     }
 
     function drawImpactPreview(entry, local, camera, now) {
         const aim = impactAimByCamera.get(camera);
         const modifiers = matchTelemetry.getWeaponModifiers(local.slot);
         if (!local.alive || !impactDotRuntime || !aim || !modifiers) {
-            entry.impactPreview = null;
+            if (entry.impactPreview) entry.impactPreview.field = null;
             return;
         }
 
         // Sample the trajectory at up to 30 Hz, then project it with the current camera every frame.
-        const previous = entry.impactPreview;
-        if (!previous || previous.field !== aim.field || previous.modifiers !== modifiers ||
-            previous.previewReadyStance !== local.previewReadyStance ||
-            now - previous.time >= 1000 / 30) {
-            entry.impactPreview = {
-                field: aim.field,
-                modifiers,
-                previewReadyStance: local.previewReadyStance,
-                time: now,
-                result: predictImpact(local, camera, aim, modifiers, impactDotRuntime)
-            };
+        const preview = entry.impactPreview ??= createTrajectoryPreview(impactDotRuntime, true);
+        if (preview.field !== aim.field || preview.modifiers !== modifiers ||
+            preview.previewReadyStance !== local.previewReadyStance ||
+            now - preview.time >= 1000 / 30) {
+            preview.field = aim.field;
+            preview.modifiers = modifiers;
+            preview.previewReadyStance = local.previewReadyStance;
+            preview.time = now;
+            preview.valid = predictImpact(local, camera, aim, modifiers, impactDotRuntime, preview);
+            preview.targets = null;
+            preview.eye = null;
         }
-        drawImpactPreviewResult(overlayContext, entry.impactPreview.result, camera, width, height);
-    }
+        if (!preview.valid) return;
 
-    function drawImpactPreviewResult(context, result, camera, viewWidth, viewHeight) {
-        if (!result) return;
+        const screen = entry.trajectoryScreen ??= camera.position.clone();
+        drawTrajectoryArc(overlayContext, preview, camera, screen, width, height);
+        const lastVisible = preview.lastVisible;
+        if ((!preview.playerImpact && !settings.trajectoryEndCrosshair) || lastVisible < 0 ||
+            !projectTrajectoryPoint(preview.points, lastVisible * 3, camera, screen) ||
+            Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return;
 
-        const screen = camera.position.clone();
-        drawTrajectoryArc(context, result.trajectory, camera, screen, viewWidth, viewHeight);
-        const endPoint = result.playerImpact ?? (settings.trajectoryEndCrosshair ? result.trajectory.findLast(Boolean) : null);
-        if (!endPoint || !projectImpactPreviewPoint(endPoint, camera, screen) || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1) return;
-
-        const x = (screen.x + 1) * viewWidth / 2;
-        const y = (1 - screen.y) * viewHeight / 2;
-        const impactRadius = result.playerImpact ? settings.impactDotSize / 2 : 0;
-        drawTrajectoryEndpoint(context, x, y, impactRadius);
+        const x = (screen.x + 1) * width / 2;
+        const y = (1 - screen.y) * height / 2;
+        const impactRadius = preview.playerImpact ? settings.impactDotSize / 2 : 0;
+        drawTrajectoryEndpoint(overlayContext, x, y, impactRadius);
     }
 
     function drawPlayerOverlay(entry, renderer, camera) {
@@ -2759,19 +3009,22 @@ if (sblModelTintStrength < 1.0) {
 
         activeOverlayScene = entry;
         lastOverlayDrawTime = now;
+        if (overlayExpiryTimer === null) overlayExpiryTimer = setTimeout(expireOverlay, PLAYER_RECORD_EXPIRY_MS);
         overlayContext.clearRect(0, 0, width, height);
 
         const localIsBlue = Number(local.character.team) === 1;
         const trajectoryField = playerTrajectoriesEnabled && impactDotRuntime
             ? impactAimByCamera.get(camera)?.field
             : null;
-        const trajectoryScreen = trajectoryField ? camera.position.clone() : null;
+        const trajectoryScreen = trajectoryField ? (entry.trajectoryScreen ??= camera.position.clone()) : null;
 
-        for (const record of entry.players) {
+        for (let index = 0; index < entry.players.length; index++) {
+            const record = entry.players[index];
             const player = record.character;
 
             if (player.disposed || now - record.time > PLAYER_RECORD_EXPIRY_MS) {
-                entry.players.delete(record);
+                removeOverlayPlayer(entry, record);
+                index--;
                 continue;
             }
 
@@ -2794,7 +3047,7 @@ if (sblModelTintStrength < 1.0) {
             if (!projectPlayerBounds(record.spheres, camera)) continue;
 
             if (showBox) drawPlayerBox(getTeamOverlayColor(playerIsBlue));
-            if (name) drawPlayerName(name, isBot);
+            if (name) drawPlayerName(record, name, isBot);
         }
 
         if (settings.aimPreview) {
@@ -2806,7 +3059,7 @@ if (sblModelTintStrength < 1.0) {
                 console.warn('[SpeedBall HUD] Could not draw the impact preview.', error);
             }
         } else if (entry.impactPreview) {
-            entry.impactPreview = null;
+            entry.impactPreview.field = null;
         }
 
         if (overlayCanvas.style.visibility !== 'visible') overlayCanvas.style.visibility = 'visible';
@@ -2817,57 +3070,66 @@ if (sblModelTintStrength < 1.0) {
     }
 
     function drawRemainingCounter(context, width, height, remaining, localIsBlue) {
-        const labels = [];
-
-        if (settings.teamCounter) {
-            labels.push({
-                text: `Team remaining: ${remaining.team}`,
-                color: getTeamOverlayColor(localIsBlue)
-            });
-        }
-
-        if (settings.enemyCounter) {
-            labels.push({
-                text: `Enemies remaining: ${remaining.enemies}`,
-                color: getTeamOverlayColor(!localIsBlue)
-            });
-        }
-
-        if (!labels.length) return;
+        const showTeam = settings.teamCounter;
+        const showEnemies = settings.enemyCounter;
+        if (!showTeam && !showEnemies) return;
 
         const fontSize = Math.min(24, Math.max(14, Math.round(height * 0.025)));
         const top = Math.round(height * settings.position / 100);
-        const gap = fontSize;
+        const gap = showTeam && showEnemies ? fontSize : 0;
 
-        context.font = `bold ${fontSize}px system-ui, sans-serif`;
+        if (remaining.fontSize !== fontSize) {
+            remaining.fontSize = fontSize;
+            remaining.font = `bold ${fontSize}px system-ui, sans-serif`;
+            remaining.measuredTeamText = '';
+            remaining.measuredEnemyText = '';
+        }
+        if (remaining.fontRevision !== overlayFontRevision) {
+            remaining.fontRevision = overlayFontRevision;
+            remaining.measuredTeamText = '';
+            remaining.measuredEnemyText = '';
+        }
+        context.font = remaining.font;
+        if (showTeam && remaining.measuredTeamText !== remaining.teamText) {
+            remaining.measuredTeamText = remaining.teamText;
+            remaining.teamWidth = context.measureText(remaining.teamText).width;
+        }
+        if (showEnemies && remaining.measuredEnemyText !== remaining.enemyText) {
+            remaining.measuredEnemyText = remaining.enemyText;
+            remaining.enemyWidth = context.measureText(remaining.enemyText).width;
+        }
+
+        const teamWidth = showTeam ? remaining.teamWidth : 0;
+        const enemyWidth = showEnemies ? remaining.enemyWidth : 0;
+        const totalWidth = teamWidth + enemyWidth + gap;
+        const scale = Math.min(1, width * 0.95 / totalWidth);
+        const left = (width - totalWidth * scale) / 2;
         context.textAlign = 'left';
         context.textBaseline = 'top';
         context.lineWidth = 4;
         context.lineJoin = 'round';
         context.strokeStyle = '#000000';
 
-        const labelWidths = labels.map(({ text }) => context.measureText(text).width);
-        const totalWidth = labelWidths.reduce((sum, value) => sum + value, 0) +
-            gap * (labels.length - 1);
-        const scale = Math.min(1, width * 0.95 / totalWidth);
-        let left = (width - totalWidth * scale) / 2;
-
-        for (const [index, { text, color }] of labels.entries()) {
-            const labelWidth = labelWidths[index] * scale;
-            context.fillStyle = color;
-            context.strokeText(text, left, top, labelWidth);
-            context.fillText(text, left, top, labelWidth);
-            left += labelWidth + gap * scale;
+        if (showTeam) {
+            context.fillStyle = getTeamOverlayColor(localIsBlue);
+            context.strokeText(remaining.teamText, left, top, teamWidth * scale);
+            context.fillText(remaining.teamText, left, top, teamWidth * scale);
+        }
+        if (showEnemies) {
+            const enemyLeft = left + (teamWidth + gap) * scale;
+            context.fillStyle = getTeamOverlayColor(!localIsBlue);
+            context.strokeText(remaining.enemyText, enemyLeft, top, enemyWidth * scale);
+            context.fillText(remaining.enemyText, enemyLeft, top, enemyWidth * scale);
         }
     }
 
-    setInterval(() => {
-        if (performance.now() - lastOverlayDrawTime > PLAYER_RECORD_EXPIRY_MS) hidePlayerOverlay();
-    }, PLAYER_RECORD_EXPIRY_MS);
-
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) hidePlayerOverlay();
+        else invalidateOverlayGeometry();
     });
 
-    document.addEventListener('fullscreenchange', hidePlayerOverlay);
+    document.addEventListener('fullscreenchange', () => {
+        invalidateOverlayGeometry();
+        hidePlayerOverlay();
+    });
 })();

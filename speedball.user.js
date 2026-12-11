@@ -1592,11 +1592,11 @@
         let ping = null;
         let localWeaponModifiers = null;
         let counterMatch = null;
-        const botNames = new Map();
+        const botSlots = new Set();
         const state = {
             get value() { return board?.isConnected ? ping : null; },
             get counterMatch() { return board?.isConnected ? counterMatch : null; },
-            getBotName(slot) { return board?.isConnected ? botNames.get(slot) ?? null : null; },
+            isBot(slot) { return Boolean(board?.isConnected && botSlots.has(slot)); },
             getWeaponModifiers(slot) {
                 return board?.isConnected && localSlot >= 0 && slot === localSlot ? localWeaponModifiers : null;
             },
@@ -1611,15 +1611,13 @@
         }
 
         function readRoster(roster) {
-            botNames.clear();
+            botSlots.clear();
             counterMatch.slots.clear();
 
             for (const player of roster) {
                 if (!Number.isInteger(player?.slot) || player.slot < 0) continue;
                 counterMatch.slots.add(player.slot);
-                if (player.bot === true) {
-                    botNames.set(player.slot, typeof player.name === 'string' ? player.name.trim().toUpperCase() : '');
-                }
+                if (player.bot === true) botSlots.add(player.slot);
             }
         }
 
@@ -1918,7 +1916,7 @@ if (sblModelTintStrength < 1.0) {
         const isBlue = Number(character.team) === 1;
         const isTeammate = isBlue === (Number(localTeam) === 1);
         const group = character.isLocal ? 'self' : (isTeammate ? 'team' : 'enemy');
-        const isBot = matchTelemetry.getBotName(slot) !== null;
+        const isBot = matchTelemetry.isBot(slot);
         const tintPlayer = getChamTintStrength(group) > 0;
         for (const material of [character.rigged?.body?.material, character.bodyMat, character.headband?.material]) {
             if (tintPlayer || chamUniformsByMaterial.has(material)) attachChamShader(material, isBlue, group, isBot);
@@ -2865,13 +2863,12 @@ if (sblModelTintStrength < 1.0) {
             const showBox = isTeammate ? settings.teamBoxes : settings.enemyBoxes;
             const showName = isTeammate ? settings.teamNames : settings.enemyNames;
             if (!showBox && !showName) continue;
-            const botName = matchTelemetry.getBotName(record.slot);
-            const isBot = botName !== null;
-            const name = showName && (botName || jerseyNamesByCanvas.get(player.rigged?.atlas?.image));
+            const isBot = showName && matchTelemetry.isBot(record.slot);
+            const name = showName && (isBot ? '"BOT"' : jerseyNamesByCanvas.get(player.rigged?.atlas?.image));
             if (!showBox && !name) continue;
             if (!projectPlayerBounds(record.spheres, camera)) continue;
 
-            if (showBox) drawPlayerBox(isBot ? BOT_COLOR : getTeamOverlayColor(playerIsBlue));
+            if (showBox) drawPlayerBox(getTeamOverlayColor(playerIsBlue));
             if (name) drawPlayerName(name, isBot);
         }
 

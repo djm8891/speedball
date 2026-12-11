@@ -14,8 +14,6 @@
     const MIN_VERTICAL_FOV = 35;
     const MAX_VERTICAL_FOV = 110;
     const HUD_SETTINGS_STORAGE_KEY = 'speedball.overlay.settings.v1';
-    const GAME_GRAPHICS_STORAGE_KEY = 'sbl.gfx';
-    const GAME_FRAME_LIMITS = [30, 60, 144, 240, 0];
     const jerseyNamesByCanvas = new WeakMap();
     const chamUniformsByMaterial = new WeakMap();
     const chamMaterialRefs = new Set();
@@ -169,27 +167,6 @@
 
             return result;
         };
-    }
-
-    function readGameGraphicsSettings() {
-        const saved = localStorage.getItem(GAME_GRAPHICS_STORAGE_KEY);
-        if (saved === null) {
-            const legacyEffects = localStorage.getItem('sbl.post');
-            if (legacyEffects === 'off' || legacyEffects === 'low' || legacyEffects === 'high') {
-                throw new Error('Legacy graphics settings');
-            }
-
-            const xboxOverride = new URLSearchParams(location.search).get('xbox');
-            const lowMem = xboxOverride === '1' || xboxOverride === 'true' ||
-                (xboxOverride !== '0' && xboxOverride !== 'false' && /\bXbox\b/i.test(navigator.userAgent));
-            return { v: 1, preset: 'auto', lowMem, fpsCap: 0 };
-        }
-
-        const graphics = JSON.parse(saved);
-        if (!graphics || Array.isArray(graphics) || graphics.v !== 1) {
-            throw new Error('Unsupported graphics settings');
-        }
-        return graphics;
     }
 
     function mountHudMenu() {
@@ -562,16 +539,13 @@
                 #panel select { padding: 4px 7px; font: inherit; }
                 #panel input[type="color"] { width: 52px; padding: 3px; }
                 #panel footer { padding-top: 11px; border-top: 1px solid var(--theme-edge); }
-                #reset-config, #apply-frame-limit {
+                #reset-config {
                     padding: 7px 10px;
                     color: var(--theme-ink);
                     border-color: var(--theme-edge);
                     background: #33211c;
                 }
-                #reset-config:hover, #apply-frame-limit:enabled:hover { border-color: var(--theme-red); background: #4a2520; }
-                #apply-frame-limit:disabled { opacity: .55; cursor: default; }
-                #game-frame-limit-value { min-width: 9ch; }
-                #game-frame-limit-status { color: var(--theme-muted); font-size: 12px; }
+                #reset-config:hover { border-color: var(--theme-red); background: #4a2520; }
                 #config-status { color: var(--theme-muted); }
                 .hotkey-divider {
                     border: 0;
@@ -880,19 +854,6 @@
                             <div id="hotkey-status" role="status"></div>
                         </div>
                         <div class="option-card">
-                            <h3 class="card-title">Performance</h3>
-                            <div class="setting-row">
-                                <span id="game-frame-limit-label">Game Frame Limit</span>
-                                <input type="range" id="game-frame-limit" min="0" max="${GAME_FRAME_LIMITS.length - 1}" step="1"
-                                    aria-labelledby="game-frame-limit-label">
-                                <span id="game-frame-limit-value" class="range-value" aria-hidden="true"></span>
-                            </div>
-                            <div class="hotkey-row">
-                                <span id="game-frame-limit-status" role="status"></span>
-                                <button type="button" id="apply-frame-limit" disabled>Apply &amp; Reload</button>
-                            </div>
-                        </div>
-                        <div class="option-card">
                             <h3 class="card-title">Configuration</h3>
                             <footer>
                                 <button type="button" id="reset-config">Reset Config</button>
@@ -917,11 +878,7 @@
         const button = root.getElementById('menu-button');
         const tabList = root.querySelector('[role="tablist"]');
         const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
-        const controls = root.querySelectorAll('input[name], select[name]');
-        const gameFrameLimit = root.getElementById('game-frame-limit');
-        const gameFrameLimitValue = root.getElementById('game-frame-limit-value');
-        const gameFrameLimitStatus = root.getElementById('game-frame-limit-status');
-        const applyFrameLimit = root.getElementById('apply-frame-limit');
+        const controls = root.querySelectorAll('input, select');
         const configStatus = root.getElementById('config-status');
         const shortcutButtons = {
             menuShortcut: root.getElementById('bind-hotkey'),
@@ -942,51 +899,6 @@
         let hudPointerReleasePending = false;
         let gamePointerStateNeedsSync = false;
         let nativeStatsClickTarget = null;
-        let savedGameFrameLimit = null;
-
-        function updateGameFrameLimitDisplay() {
-            const cap = GAME_FRAME_LIMITS[gameFrameLimit.valueAsNumber];
-            const label = cap === 0 ? 'Unlimited' : `${cap} FPS`;
-            gameFrameLimitValue.textContent = label;
-            gameFrameLimit.setAttribute('aria-valuetext', label);
-            applyFrameLimit.disabled = gameFrameLimit.disabled || cap === savedGameFrameLimit;
-        }
-
-        function syncGameFrameLimit() {
-            try {
-                const { fpsCap = 0 } = readGameGraphicsSettings();
-                const index = GAME_FRAME_LIMITS.indexOf(fpsCap);
-                if (index < 0) throw new Error('Unsupported game frame limit');
-                if (fpsCap !== savedGameFrameLimit) gameFrameLimit.valueAsNumber = index;
-                savedGameFrameLimit = fpsCap;
-                gameFrameLimit.disabled = false;
-                gameFrameLimitStatus.textContent = 'Unlimited follows the browser’s refresh rate.';
-                updateGameFrameLimitDisplay();
-            } catch {
-                savedGameFrameLimit = null;
-                gameFrameLimit.disabled = true;
-                gameFrameLimitValue.textContent = '—';
-                applyFrameLimit.disabled = true;
-                gameFrameLimitStatus.textContent = 'Use the game’s Video options to set its frame limit.';
-            }
-        }
-
-        gameFrameLimit.addEventListener('input', updateGameFrameLimitDisplay);
-        applyFrameLimit.addEventListener('click', () => {
-            const fpsCap = GAME_FRAME_LIMITS[gameFrameLimit.valueAsNumber];
-            if (fpsCap === undefined || fpsCap === savedGameFrameLimit) return;
-
-            try {
-                const graphics = readGameGraphicsSettings();
-                graphics.fpsCap = fpsCap;
-                localStorage.setItem(GAME_GRAPHICS_STORAGE_KEY, JSON.stringify(graphics));
-            } catch {
-                gameFrameLimitStatus.textContent = 'Could not save the game frame limit.';
-                return;
-            }
-
-            location.reload();
-        });
 
         function keepOnScreen() {
             if (panel.hidden) {
@@ -1026,7 +938,6 @@
             previews.draw();
 
             if (open) {
-                if (!root.getElementById('settings-panel').hidden) syncGameFrameLimit();
                 focusedBeforeMenu = document.activeElement;
                 pointerBeforeMenu = document.pointerLockElement;
                 gamePauseWasOpen = Boolean(document.querySelector('.gm-pause:not([hidden])'));
@@ -1119,7 +1030,6 @@
             }
 
             panel.scrollTop = 0;
-            if (selectedTab.id === 'settings-tab') syncGameFrameLimit();
             previews.selectTab(selectedTab.id);
             keepOnScreen();
         }

@@ -6,7 +6,7 @@
     const PLAYER_OUT_STANCE = 6;
     const BOUNCE_STATUS = { NONE: 0, METER: 1, CHECK: 2 };
     const MAX_OVERLAY_PIXEL_RATIO = 2;
-    const BOT_COLOR = '#ff69b4';
+    const BOT_NAME_COLOR = '#ff69b4';
     const MIN_VERTICAL_FOV = 35;
     const MAX_VERTICAL_FOV = 110;
     const HUD_SETTINGS_STORAGE_KEY = 'speedball.overlay.settings.v1';
@@ -24,7 +24,6 @@
     let impactDotRuntime = null;
     let impactDotRuntimeRequested = false;
     let panicModeActive = false;
-    let captureHudPreviewFrame = null;
     const matchTelemetry = observeMatchTelemetry();
 
     hookJerseyNameRendering();
@@ -1382,17 +1381,14 @@
         const aimImage = new Image();
         let activePane = 'aim';
         let sample = 'enemy';
-        let lastCapture = -Infinity;
-        let livePane = null;
 
         function localTeamIsBlue() {
             const team = activeOverlayScene?.local?.character.team;
             return team == null || Number(team) === 1;
         }
 
-        function draw(frame = null) {
+        function draw() {
             if (panel.hidden || !activePane) return;
-            if (!frame && livePane === activePane && performance.now() - lastCapture < 250) return;
 
             const { canvas, context } = panes[activePane];
             const { clientWidth: panelWidth, clientHeight: panelHeight } = canvas;
@@ -1411,8 +1407,6 @@
                 return;
             }
 
-            if (frame && drawLivePreview(context, panelWidth, panelHeight, frame)) return;
-
             if (activePane === 'aim') {
                 drawHudAimPreview(context, panelWidth, panelHeight, aimImage);
                 return;
@@ -1421,47 +1415,6 @@
             drawHudPreviewField(context, panelWidth, panelHeight, fieldImage);
             drawRemainingCounter(context, panelWidth, panelHeight, { team: 3, enemies: 2 }, localTeamIsBlue());
         }
-
-        function drawLivePreview(context, panelWidth, panelHeight, { source, entry, viewWidth, viewHeight }) {
-            // Fit the complete rendered frame to preserve the game's vertical and horizontal framing.
-            const fit = Math.min(panelWidth / viewWidth, panelHeight / viewHeight);
-            context.save();
-            context.translate((panelWidth - viewWidth * fit) / 2, (panelHeight - viewHeight * fit) / 2);
-            context.scale(fit, fit);
-            try {
-                context.drawImage(source, 0, 0, viewWidth, viewHeight);
-                if (activePane === 'aim' && settings.aimPreview) {
-                    drawImpactPreviewResult(context, entry.impactPreview?.result, entry.camera, viewWidth, viewHeight);
-                }
-                if (activePane === 'counter' && (settings.enemyCounter || settings.teamCounter)) {
-                    const localIsBlue = Number(entry.local.character.team) === 1;
-                    drawRemainingCounter(context, viewWidth, viewHeight, countRemainingPlayers(entry, localIsBlue), localIsBlue);
-                }
-                livePane = activePane;
-                return true;
-            } catch {
-                livePane = null;
-                return false;
-            } finally {
-                context.restore();
-            }
-        }
-
-        captureHudPreviewFrame = (source, entry) => {
-            if (panel.hidden || document.hidden || !activePane || activePane === 'player' || !entry.local ||
-                entry.local.character.disposed || !source?.width || !source?.height) return;
-
-            const now = performance.now();
-            if (now - lastCapture < 1000 / 15) return;
-            lastCapture = now;
-            const selectedPane = activePane;
-            // Read the drawing buffer after the game's synchronous post-processing pass.
-            queueMicrotask(() => {
-                if (panel.hidden || activePane !== selectedPane) return;
-                const rect = source.getBoundingClientRect();
-                if (rect.width > 0 && rect.height > 0) draw({ source, entry, viewWidth: rect.width, viewHeight: rect.height });
-            });
-        };
 
         function drawPlayerPreview(context, panelWidth, panelHeight) {
             const isLocal = sample === 'self';
@@ -1529,8 +1482,6 @@
                     'aim-tab': 'aim', 'boxes-tab': 'player', 'chams-tab': 'player', 'counter-tab': 'counter'
                 };
                 activePane = tabPreviews[tabId] ?? null;
-                livePane = null;
-                lastCapture = -Infinity;
                 for (const [key, { element }] of Object.entries(panes)) element.hidden = key !== activePane;
                 workspace.classList.toggle('has-preview', activePane !== null);
                 if (tabId === 'boxes-tab' && sample === 'self') sample = 'team';
@@ -1817,27 +1768,26 @@
             : 0;
     }
 
-    function getChamColor(isBlue, isBot = false) {
-        return isBot ? BOT_COLOR : (isBlue ? settings.blueModelColor : settings.redModelColor);
+    function getChamColor(isBlue) {
+        return isBlue ? settings.blueModelColor : settings.redModelColor;
     }
 
     function refreshChamColors() {
         for (const tint of chamUniformsByMaterial.values()) {
             tint.strength.value = getChamTintStrength(tint.group);
-            tint.color.value.set(getChamColor(tint.isBlue, tint.isBot));
+            tint.color.value.set(getChamColor(tint.isBlue));
         }
     }
 
-    function attachChamShader(material, isBlue, group, isBot) {
+    function attachChamShader(material, isBlue, group) {
         if (!material?.color?.isColor) return;
 
         const current = chamUniformsByMaterial.get(material);
         if (current) {
-            if (current.isBlue !== isBlue || current.group !== group || current.isBot !== isBot) {
+            if (current.isBlue !== isBlue || current.group !== group) {
                 current.isBlue = isBlue;
                 current.group = group;
-                current.isBot = isBot;
-                current.color.value.set(getChamColor(isBlue, isBot));
+                current.color.value.set(getChamColor(isBlue));
                 current.strength.value = getChamTintStrength(group);
             }
             return;
@@ -1846,8 +1796,7 @@
         const tint = {
             isBlue,
             group,
-            isBot,
-            color: { value: material.color.clone().set(getChamColor(isBlue, isBot)) },
+            color: { value: material.color.clone().set(getChamColor(isBlue)) },
             strength: { value: getChamTintStrength(group) }
         };
         const compile = material.onBeforeCompile;
@@ -1884,7 +1833,7 @@ if (sblModelTintStrength < 1.0) {
         material.needsUpdate = true;
     }
 
-    function getChamGearMaterial(original, isBlue, group, isBot) {
+    function getChamGearMaterial(original, isBlue, group) {
         let variants = chamGearVariants.get(original);
         if (!variants) {
             variants = new Map();
@@ -1896,30 +1845,29 @@ if (sblModelTintStrength < 1.0) {
             });
         }
 
-        const variantKey = `${isBlue}:${group}:${isBot}`;
+        const variantKey = `${isBlue}:${group}`;
         let material = variants.get(variantKey);
         if (!material) {
             material = original.clone();
             material.onBeforeCompile = original.onBeforeCompile.bind(original);
             material.customProgramCacheKey = original.customProgramCacheKey.bind(original);
-            attachChamShader(material, isBlue, group, isBot);
+            attachChamShader(material, isBlue, group);
             chamGearSourceByVariant.set(material, original);
             variants.set(variantKey, material);
         }
         return material;
     }
 
-    function attachPlayerChamTint(character, slot, localTeam) {
+    function attachPlayerChamTint(character, localTeam) {
         if (!(settings.enemyChams || settings.teamChams || settings.selfChams) && chamUniformsByMaterial.size === 0) return;
         if (!character.isLocal && localTeam == null) return;
 
         const isBlue = Number(character.team) === 1;
         const isTeammate = isBlue === (Number(localTeam) === 1);
         const group = character.isLocal ? 'self' : (isTeammate ? 'team' : 'enemy');
-        const isBot = matchTelemetry.isBot(slot);
         const tintPlayer = getChamTintStrength(group) > 0;
         for (const material of [character.rigged?.body?.material, character.bodyMat, character.headband?.material]) {
-            if (tintPlayer || chamUniformsByMaterial.has(material)) attachChamShader(material, isBlue, group, isBot);
+            if (tintPlayer || chamUniformsByMaterial.has(material)) attachChamShader(material, isBlue, group);
         }
 
         for (const mesh of character.meshes ?? []) {
@@ -1930,11 +1878,11 @@ if (sblModelTintStrength < 1.0) {
                 continue;
             }
 
-            // Keep gear variants independent when players and bots share the source material.
+            // Keep gear variants independent across teams and Chams toggles.
             if (original === character.bodyMat || !original?.userData?.cel ||
                 !original.color?.isColor || original.userData.shadowOnly || original.userData.hullScale) continue;
 
-            const material = getChamGearMaterial(original, isBlue, group, isBot);
+            const material = getChamGearMaterial(original, isBlue, group);
             if (material !== current) mesh.material = material;
         }
     }
@@ -2084,7 +2032,6 @@ if (sblModelTintStrength < 1.0) {
                     } catch (_) {
                         hidePlayerOverlay();
                     }
-                    captureHudPreviewFrame?.(renderer.domElement, entry);
                 }
             };
         }
@@ -2125,7 +2072,7 @@ if (sblModelTintStrength < 1.0) {
             record.impactState = state;
         }
 
-        attachPlayerChamTint(character, record.slot, entry.local?.character.team);
+        attachPlayerChamTint(character, entry.local?.character.team);
     }
 
     function updateCounterPlayer(entry, state, isBlueTeam) {
@@ -2385,7 +2332,7 @@ if (sblModelTintStrength < 1.0) {
         overlayContext.lineJoin = 'round';
         overlayContext.lineWidth = 3;
         overlayContext.strokeStyle = '#000000';
-        overlayContext.fillStyle = isBot ? BOT_COLOR : settings.playerNameColor;
+        overlayContext.fillStyle = isBot ? BOT_NAME_COLOR : settings.playerNameColor;
 
         const maxWidth = Math.min(fontSize * 16, width - padding * 2);
         const halfWidth = Math.min(overlayContext.measureText(name).width, maxWidth) / 2;
